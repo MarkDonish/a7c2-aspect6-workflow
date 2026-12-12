@@ -1,0 +1,199 @@
+{
+  "schema": "a7c2_aspect6_spec_v1",
+  "live_device_enabled": false,
+  "camera": {
+    "model": "ILCE-7CM2",
+    "firmware_version": "2.01",
+    "internal_version": "32014_05.2025101101",
+    "region": "CX89701_CN1"
+  },
+  "paths": {
+    "workspace": ".",
+    "live_baseline_dir": "backups/gate1_live_20261123_full_primary/original",
+    "live_mirror_dir": "backups/gate1_live_20261123_full_mirror",
+    "official_extracted_dir": "extracted/targets",
+    "erlla_a7m4_ref_dir": "refs/erlla_a7m4_ref",
+    "arial_bold_font": "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "kernel_vmlinux": "extracted/vmlinux.bin"
+  },
+  "string_baseline_table_sha256": "0153cebae06fe0613b9bd4adcc6536e312a030a2aae7256f790df187be6ab4ab",
+  "official_baseline_hashes": {
+    "appFw.so": "2ea02f7ecbc5bb917316fe8ef4ce5ffd87eb66efaae78ba2ce11420552df539b",
+    "cpapp-b.bin": "f5a477588698ef965748903b8959a39ce4f59ffd4aee4d4234ef1670f56a1428"
+  },
+  "live_baseline_hashes": {
+    "/usr/lib/appFw.so": {
+      "size": 99960744,
+      "sha256": "eaad807602ba2e9a97675b1d28624a7dd6096a231b900597b1670614c49a1091"
+    },
+    "/cp/cpapp-b.bin": {
+      "size": 18090880,
+      "sha256": "3b2454be230f7b155a986651336c628de7d3172dddf6b7bbcd7da064d6f2600b"
+    },
+    "/system/av-cam.bin": {
+      "size": 13797088,
+      "sha256": "90343f5f2edc0393ad8809d907cfe648dfd3a82ce0ef39cf06167929d8955096"
+    },
+    "/usr/lib/libmpr.so": {
+      "size": 3528576,
+      "sha256": "4fb6d886c1ac620399d09c9c2ffc074315968cf0ada764062913c4e0783fc7f9"
+    },
+    "/usr/bin/bootin.elf": {
+      "size": 23960,
+      "sha256": "dab3ce4b6c28a6c9ffd9f0b893dce1d08f3ee7302a09df87e518409e728be2f2"
+    },
+    "/usr/share/app/image_00_32_IPSX.uxc": {
+      "size": 9958180,
+      "sha256": "0c71a16edd6066e1c65a853ab216c9f4e4f17a23d714fb2793cc07fcfb3fcba4"
+    }
+  },
+  "preserved_custom_looks": {
+    "count": 6,
+    "string_uxc_range": "0x0200AB2C..0x0200AB31",
+    "image_uxc_new_indices": [7838, 7839],
+    "cp_occupied_caves": {
+      "cave1": "0x8000..0x9c9a",
+      "cave2": "0x1100b84..0x1101da7"
+    },
+    "cp_clean_subcaves": {
+      "cave1_clean": {"file_start": 40090, "file_end": 131072, "va_start": 1121434, "va_end": 1212416, "bytes": 90982},
+      "cave2_clean": {"file_start": 17833383, "file_end": 18090880, "va_start": 18914727, "va_end": 19172224, "bytes": 257497}
+    }
+  },
+  "persistence": {
+    "path": "/setting/custom_aspect_v2.dat",
+    "magic": "0x32505243",
+    "schema": 2,
+    "size_bytes": 16
+  },
+  "aspect_ratios": [
+    {
+      "id": 4,
+      "name": "17:6",
+      "label": "17:6",
+      "num": 17,
+      "den": 6,
+      "alias": 5632,
+      "wire": 5,
+      "string_id": "0x0200A3E6",
+      "string_slot": 998,
+      "icon_fn_normal_id": "0x02001E80",
+      "icon_fn_normal_slot": 7808,
+      "icon_fn_selected_id": "0x02001E86",
+      "icon_fn_selected_slot": 7814,
+      "icon_menu_small_id": "0x02001E8C",
+      "icon_menu_small_slot": 7820,
+      "sizes_ff_apsc": [[7008, 2472], [4608, 1624], [3504, 1240]]
+    },
+    {
+      "id": 5,
+      "name": "65:24",
+      "label": "65:24",
+      "num": 65,
+      "den": 24,
+      "alias": 5633,
+      "wire": 6,
+      "string_id": "0x0200A3E7",
+      "string_slot": 999,
+      "icon_fn_normal_id": "0x02001E81",
+      "icon_fn_normal_slot": 7809,
+      "icon_fn_selected_id": "0x02001E87",
+      "icon_fn_selected_slot": 7815,
+      "icon_menu_small_id": "0x02001E8D",
+      "icon_menu_small_slot": 7821,
+      "sizes_ff_apsc": [[7008, 2584], [4608, 1704], [3504, 1296]]
+    },
+    {
+      "id": 6,
+      "name": "5:4",
+      "label": "5:4",
+      "num": 5,
+      "den": 4,
+      "alias": 5634,
+      "wire": 7,
+      "string_id": "0x0200A3E8",
+      "string_slot": 1000,
+      "icon_fn_normal_id": "0x02001E82",
+      "icon_fn_normal_slot": 7810,
+      "icon_fn_selected_id": "0x02001E88",
+      "icon_fn_selected_slot": 7816,
+      "icon_menu_small_id": "0x02001E8E",
+      "icon_menu_small_slot": 7822,
+      "sizes_ff_apsc": [[5840, 4672], [3840, 3072], [2928, 2336]]
+    },
+    {
+      "id": 7,
+      "name": "7:6",
+      "label": "7:6",
+      "num": 7,
+      "den": 6,
+      "alias": 5635,
+      "wire": 8,
+      "string_id": "0x0200A3E9",
+      "string_slot": 1001,
+      "icon_fn_normal_id": "0x02001E83",
+      "icon_fn_normal_slot": 7811,
+      "icon_fn_selected_id": "0x02001E89",
+      "icon_fn_selected_slot": 7817,
+      "icon_menu_small_id": "0x02001E8F",
+      "icon_menu_small_slot": 7823,
+      "sizes_ff_apsc": [[5456, 4672], [3584, 3072], [2720, 2336]]
+    },
+    {
+      "id": 8,
+      "name": "21:9",
+      "label": "21:9",
+      "num": 7,
+      "den": 3,
+      "alias": 5636,
+      "wire": 9,
+      "string_id": "0x0200A3EA",
+      "string_slot": 1002,
+      "icon_fn_normal_id": "0x02001E84",
+      "icon_fn_normal_slot": 7812,
+      "icon_fn_selected_id": "0x02001E8A",
+      "icon_fn_selected_slot": 7818,
+      "icon_menu_small_id": "0x02001E90",
+      "icon_menu_small_slot": 7824,
+      "sizes_ff_apsc": [[7008, 3000], [4608, 1976], [3504, 1504]]
+    },
+    {
+      "id": 9,
+      "name": "2.35:1",
+      "label": "2.35:1",
+      "num": 47,
+      "den": 20,
+      "alias": 5637,
+      "wire": 10,
+      "string_id": "0x0200A3EB",
+      "string_slot": 1003,
+      "icon_fn_normal_id": "0x02001E85",
+      "icon_fn_normal_slot": 7813,
+      "icon_fn_selected_id": "0x02001E8B",
+      "icon_fn_selected_slot": 7819,
+      "icon_menu_small_id": "0x02001E91",
+      "icon_menu_small_slot": 7825,
+      "sizes_ff_apsc": [[7008, 2984], [4608, 1960], [3504, 1488]]
+    }
+  ],
+  "all_18_size_pairs": [
+    [2720, 2336],
+    [2928, 2336],
+    [3504, 1240],
+    [3504, 1296],
+    [3504, 1488],
+    [3504, 1504],
+    [3584, 3072],
+    [3840, 3072],
+    [4608, 1624],
+    [4608, 1704],
+    [4608, 1960],
+    [4608, 1976],
+    [5456, 4672],
+    [5840, 4672],
+    [7008, 2472],
+    [7008, 2584],
+    [7008, 2984],
+    [7008, 3000]
+  ]
+}

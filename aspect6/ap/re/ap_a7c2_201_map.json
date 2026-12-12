@@ -1,0 +1,692 @@
+{
+  "schema": "a7c2_ap_re_map_v1",
+  "live_device_enabled": false,
+  "binary": {
+    "path": "appFw.so",
+    "size": 99960744,
+    "sha256": "eaad807602ba2e9a97675b1d28624a7dd6096a231b900597b1670614c49a1091",
+    "new_rx_segment": {
+      "va": "0x051a8000",
+      "file_off": "0x5f58000",
+      "bytes": 32768,
+      "code_start": "0x051a8200"
+    },
+    "new_rw_segment": {
+      "va": "0x051b0000",
+      "file_off": "0x5f60000",
+      "bytes": 4096,
+      "memsz": 8192,
+      "bss_start": "0x051b1000"
+    }
+  },
+  "custom_look_preservation": {
+    "total_diff_bytes": 411,
+    "coalesced_span_count": 38,
+    "zero_overlap_with_ap_patches": true,
+    "spans": [
+      {
+        "off_start": "0x17e28a4",
+        "off_end": "0x17e28ae",
+        "bytes": 10
+      },
+      {
+        "off_start": "0x17e2958",
+        "off_end": "0x17e29d2",
+        "bytes": 122
+      },
+      {
+        "off_start": "0x17e3491",
+        "off_end": "0x17e34f8",
+        "bytes": 103
+      },
+      {
+        "off_start": "0x1b5cd7c",
+        "off_end": "0x1b5cd80",
+        "bytes": 4
+      },
+      {
+        "off_start": "0x2759ae8",
+        "off_end": "0x2759af7",
+        "bytes": 15
+      },
+      {
+        "off_start": "0x2759b3c",
+        "off_end": "0x2759b40",
+        "bytes": 4
+      },
+      {
+        "off_start": "0x2759be4",
+        "off_end": "0x2759c2c",
+        "bytes": 72
+      },
+      {
+        "off_start": "0x3060a24",
+        "off_end": "0x3060a34",
+        "bytes": 16
+      },
+      {
+        "off_start": "0x35287f4",
+        "off_end": "0x3528874",
+        "bytes": 128
+      },
+      {
+        "off_start": "0x3f47214",
+        "off_end": "0x3f47216",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x3f48484",
+        "off_end": "0x3f48486",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x3f49944",
+        "off_end": "0x3f49946",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x3f49e8c",
+        "off_end": "0x3f49e8e",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x3f4aeec",
+        "off_end": "0x3f4aeee",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x3f4c17c",
+        "off_end": "0x3f4c1b2",
+        "bytes": 54
+      },
+      {
+        "off_start": "0x3fa5bf0",
+        "off_end": "0x3fa5bf2",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x3fa5f64",
+        "off_end": "0x3fa5f66",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x4023404",
+        "off_end": "0x4023406",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x402346c",
+        "off_end": "0x402346e",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x403850c",
+        "off_end": "0x403850e",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x40385a8",
+        "off_end": "0x40385aa",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x40394b0",
+        "off_end": "0x40394b2",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x408dc3c",
+        "off_end": "0x408dc3e",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x408ed34",
+        "off_end": "0x408ed36",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x4092b14",
+        "off_end": "0x4092b16",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x48cfa9c",
+        "off_end": "0x48cfaa8",
+        "bytes": 12
+      },
+      {
+        "off_start": "0x4b2ed19",
+        "off_end": "0x4b2ed1b",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x4b3b544",
+        "off_end": "0x4b3b54d",
+        "bytes": 9
+      },
+      {
+        "off_start": "0x4b4a5e4",
+        "off_end": "0x4b4a5ed",
+        "bytes": 9
+      },
+      {
+        "off_start": "0x4c7cf7c",
+        "off_end": "0x4c7cf88",
+        "bytes": 12
+      },
+      {
+        "off_start": "0x59892ca",
+        "off_end": "0x59892cb",
+        "bytes": 1
+      },
+      {
+        "off_start": "0x5989382",
+        "off_end": "0x5989383",
+        "bytes": 1
+      },
+      {
+        "off_start": "0x59896f0",
+        "off_end": "0x59896f2",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x59897a8",
+        "off_end": "0x59897aa",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x5989860",
+        "off_end": "0x5989862",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x5989918",
+        "off_end": "0x598991a",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x59899d0",
+        "off_end": "0x59899d2",
+        "bytes": 2
+      },
+      {
+        "off_start": "0x5989a88",
+        "off_end": "0x5989a8a",
+        "bytes": 2
+      }
+    ]
+  },
+  "leaf33": {
+    "count_va": "0x05a5ec7c",
+    "count_off": "0x5a4ec7c",
+    "orig_option_table_va": "0x05993618",
+    "row_stride_bytes": 184,
+    "orig_rows": 4,
+    "new_rows": 10,
+    "relas": [
+      {
+        "name": "leaf33_table_ptr",
+        "rela_file_off": "0xe35fa8",
+        "r_offset": "0x5a5ec80",
+        "r_info": "0x403",
+        "orig_addend": "0x5993618"
+      },
+      {
+        "name": "leaf33_get_ptr",
+        "rela_file_off": "0xe35fd8",
+        "r_offset": "0x5a5eca0",
+        "r_info": "0x403",
+        "orig_addend": "0x1be1110"
+      },
+      {
+        "name": "leaf33_set_ptr",
+        "rela_file_off": "0xe35ff0",
+        "r_offset": "0x5a5eca8",
+        "r_info": "0x403",
+        "orig_addend": "0x1bf3e64"
+      },
+      {
+        "name": "leaf33_commit_ptr",
+        "rela_file_off": "0xe36008",
+        "r_offset": "0x5a5ecb0",
+        "r_info": "0x403",
+        "orig_addend": "0x1c2462c"
+      }
+    ]
+  },
+  "widget_allocations": {
+    "count": 158,
+    "primary_table_va": "0x051b82a0",
+    "alternate_table_va": "0x051b8790",
+    "type_0x3d_units": [
+      54,
+      1
+    ],
+    "type_0x3a_units": [
+      84,
+      2
+    ]
+  },
+  "native_symbols": {
+    "native_rename": "0x165d0b0",
+    "native_open": "0x165d3c0",
+    "native_read": "0x165d4b0",
+    "native_write": "0x165e550",
+    "native_close": "0x165f430",
+    "native_fsync": "0x165f5c0",
+    "native_selection_widget_position": "0x165f2a0",
+    "native_selection_rect_position": "0x165e500",
+    "native_selection_rect_size": "0x165f6c0",
+    "native_selection_rect_color": "0x165dc50",
+    "native_selection_widget_mode": "0x1660490",
+    "native_aspect_get": "0x1be1110",
+    "native_aspect_set": "0x1bf3e64",
+    "native_aspect_commit": "0x1c2462c",
+    "native_model_lock": "0x2e06cc0",
+    "native_model_unlock": "0x2e068cc",
+    "native_yuv_x": "0x287e910",
+    "native_yuv_y": "0x287e938",
+    "native_yuv_w": "0x287e960",
+    "native_yuv_h": "0x287e988",
+    "native_output": "0x287ffb8",
+    "native_panel_aspect": "0x288d798",
+    "native_mode": "0x285f040",
+    "native_still_aspect": "0x2866064",
+    "native_orientation": "0x289db00",
+    "native_display_mapping": "0x2861c74",
+    "native_guide_producer": "0x23e6f5c",
+    "native_guide_producer_body": "0x23e717c",
+    "native_guide_update_body": "0x17d0eec",
+    "native_guide_destructor_body": "0x17d0f60",
+    "native_guide_fit": "0x17d0c98",
+    "native_guide_portrait": "0x17d0724",
+    "native_still_display_allow": "0x23e7290",
+    "native_still_display_deny": "0x23e6f78",
+    "native_capability_first_body": "0x20e69d0",
+    "native_capability_second_body": "0x20f6328",
+    "native_list_body": "0x1b58434",
+    "native_size_alias_body": "0x1b648cc",
+    "native_option_apply_body": "0x1b5cb70",
+    "native_option_gate_body": "0x1b6b3d8",
+    "native_still_format_trace": "0x36825d0",
+    "native_option_register": "0x1c22738",
+    "native_option_parent_register": "0x1c23088",
+    "native_option_alias_pri_fwd_register": "0x1c23c90",
+    "native_option_alias_pri_rev_register": "0x1c23e84",
+    "native_option_alias_fwd_register": "0x1c2414c",
+    "native_option_alias_rev_register": "0x1c24340",
+    "native_review_layout": "0x34c5f18",
+    "native_still_size_body": "0x2d46dc0",
+    "native_album_scale": "0x3040638",
+    "native_album_final_scale": "0x303f4cc",
+    "native_album_backdrop_gate": "0x2d486c0",
+    "native_hw_jdec": "0x34c7f18",
+    "native_album_scale_yuv": "0x34c7f58",
+    "native_album_fill": "0x30417b8",
+    "native_display_config": "0x34c5174",
+    "native_option_table": "0x5993618",
+    "native_vga_layout_table": "0x5ba4de8"
+  },
+  "hooks": [
+    {
+      "id": "01_option_reg",
+      "va": "0x167919c",
+      "before_hex": "67a51694",
+      "before_insn": "bl #0x1c22738",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_option_register"
+    },
+    {
+      "id": "02_parent_reg",
+      "va": "0x16792a8",
+      "before_hex": "78a71694",
+      "before_insn": "bl #0x1c23088",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_option_parent_register"
+    },
+    {
+      "id": "03_alias_fwd_reg",
+      "va": "0x167dbd8",
+      "before_hex": "5d991694",
+      "before_insn": "bl #0x1c2414c",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_option_alias_fwd_register"
+    },
+    {
+      "id": "04_alias_rev_reg",
+      "va": "0x167dc18",
+      "before_hex": "ca991694",
+      "before_insn": "bl #0x1c24340",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_option_alias_rev_register"
+    },
+    {
+      "id": "05_option_gate",
+      "va": "0x1b6b3d4",
+      "before_hex": "fd7bbea9",
+      "before_insn": "stp x29, x30, [sp, #-0x20]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_ap_option_gate"
+    },
+    {
+      "id": "06_list_builder",
+      "va": "0x1b58430",
+      "before_hex": "ffc320d1",
+      "before_insn": "sub sp, sp, #0x830",
+      "branch_kind": "b",
+      "target_symbol": "aspect_ap_list_text_hook"
+    },
+    {
+      "id": "07_size_alias",
+      "va": "0x1b648c8",
+      "before_hex": "00f80151",
+      "before_insn": "sub w0, w0, #0x7e",
+      "branch_kind": "b",
+      "target_symbol": "aspect_ap_size_alias"
+    },
+    {
+      "id": "08_option_apply",
+      "va": "0x1b5cb6c",
+      "before_hex": "fd7bbea9",
+      "before_insn": "stp x29, x30, [sp, #-0x20]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_ap_option_apply"
+    },
+    {
+      "id": "09_native_domain",
+      "va": "0x2866074",
+      "before_hex": "c0035fd6",
+      "before_insn": "ret",
+      "branch_kind": "b",
+      "target_symbol": "aspect_ap_native_domain"
+    },
+    {
+      "id": "10_serializer_hook",
+      "va": "0x3547288",
+      "before_hex": "610a40b9",
+      "before_insn": "ldr w1, [x19, #8]",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_serializer_hook"
+    },
+    {
+      "id": "11_serializer_trace",
+      "va": "0x3548828",
+      "before_hex": "6ae70494",
+      "before_insn": "bl #0x36825d0",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_serializer_trace"
+    },
+    {
+      "id": "12_preview_bind_first",
+      "va": "0x1d2b4e4",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_preview_bind_first"
+    },
+    {
+      "id": "13_preview_bind_second",
+      "va": "0x1dbc1bc",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_preview_bind_second"
+    },
+    {
+      "id": "14_preview_rot_first",
+      "va": "0x1ca4bc0",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_preview_rotation_first"
+    },
+    {
+      "id": "15_preview_rot_second",
+      "va": "0x1ca4ad8",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_preview_rotation_second"
+    },
+    {
+      "id": "16_preview_prod_first",
+      "va": "0x1d2b6b4",
+      "before_hex": "2aee1a94",
+      "before_insn": "bl #0x23e6f5c",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_preview_producer_wrapper"
+    },
+    {
+      "id": "17_preview_prod_second",
+      "va": "0x1dbc368",
+      "before_hex": "fdaa1894",
+      "before_insn": "bl #0x23e6f5c",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_preview_producer_wrapper"
+    },
+    {
+      "id": "18_preview_cap_first",
+      "va": "0x20e69cc",
+      "before_hex": "fd7bbea9",
+      "before_insn": "stp x29, x30, [sp, #-0x20]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_preview_capability_first"
+    },
+    {
+      "id": "19_preview_cap_second",
+      "va": "0x20f6324",
+      "before_hex": "fd7bbea9",
+      "before_insn": "stp x29, x30, [sp, #-0x20]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_preview_capability_second"
+    },
+    {
+      "id": "20_preview_disp_gate",
+      "va": "0x23e728c",
+      "before_hex": "60e7ff35",
+      "before_insn": "cbnz w0, #0x23e6f78",
+      "branch_kind": "b",
+      "target_symbol": "aspect_preview_still_display_gate"
+    },
+    {
+      "id": "21_preview_guide_update",
+      "va": "0x17d0ee8",
+      "before_hex": "fd7bbea9",
+      "before_insn": "stp x29, x30, [sp, #-0x20]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_preview_guide_update"
+    },
+    {
+      "id": "22_preview_guide_dtor",
+      "va": "0x17d0f5c",
+      "before_hex": "fd7bbea9",
+      "before_insn": "stp x29, x30, [sp, #-0x20]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_preview_guide_destructor"
+    },
+    {
+      "id": "23_sel_create",
+      "va": "0x1d49f50",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_selection_create"
+    },
+    {
+      "id": "24_sel_create_rot",
+      "va": "0x1c9a2d8",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_selection_create"
+    },
+    {
+      "id": "25_sel_refresh",
+      "va": "0x1d4a4a8",
+      "before_hex": "40003fd6",
+      "before_insn": "blr x2",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_selection_refresh"
+    },
+    {
+      "id": "26_fn38_create",
+      "va": "0x1d36bf0",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_fn38_create"
+    },
+    {
+      "id": "27_fn38_create_rot",
+      "va": "0x1c9b0d8",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_fn38_create"
+    },
+    {
+      "id": "28_fn38_refresh",
+      "va": "0x1d371ac",
+      "before_hex": "40003fd6",
+      "before_insn": "blr x2",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_fn38_refresh"
+    },
+    {
+      "id": "29_fn76_create",
+      "va": "0x1d9354c",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_fn76_create"
+    },
+    {
+      "id": "30_fn76_create_rot",
+      "va": "0x1c9aff8",
+      "before_hex": "00013fd6",
+      "before_insn": "blr x8",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_fn76_create"
+    },
+    {
+      "id": "31_fn76_refresh",
+      "va": "0x1d93df0",
+      "before_hex": "40003fd6",
+      "before_insn": "blr x2",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_fn76_refresh"
+    },
+    {
+      "id": "32_review_layout_1",
+      "va": "0x30512d4",
+      "before_hex": "11d31194",
+      "before_insn": "bl #0x34c5f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_review_layout_hook"
+    },
+    {
+      "id": "33_review_layout_2",
+      "va": "0x3051308",
+      "before_hex": "04d31194",
+      "before_insn": "bl #0x34c5f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_review_layout_hook"
+    },
+    {
+      "id": "34_review_layout_3",
+      "va": "0x3051344",
+      "before_hex": "f5d21194",
+      "before_insn": "bl #0x34c5f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_review_layout_hook"
+    },
+    {
+      "id": "35_still_size",
+      "va": "0x2d46dbc",
+      "before_hex": "fd7bbfa9",
+      "before_insn": "stp x29, x30, [sp, #-0x10]!",
+      "branch_kind": "b",
+      "target_symbol": "aspect_native_still_size"
+    },
+    {
+      "id": "36_alias_pri_fwd_reg",
+      "va": "0x167db58",
+      "before_hex": "4e981694",
+      "before_insn": "bl #0x1c23c90",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_option_alias_pri_fwd_register"
+    },
+    {
+      "id": "37_alias_pri_rev_reg",
+      "va": "0x167db98",
+      "before_hex": "bb981694",
+      "before_insn": "bl #0x1c23e84",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_ap_option_alias_pri_rev_register"
+    },
+    {
+      "id": "38_album_scale",
+      "va": "0x304268c",
+      "before_hex": "ebf7ff97",
+      "before_insn": "bl #0x3040638",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_album_scale_hook"
+    },
+    {
+      "id": "39_album_final_scale",
+      "va": "0x30423bc",
+      "before_hex": "44f4ff97",
+      "before_insn": "bl #0x303f4cc",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_album_final_scale_hook"
+    },
+    {
+      "id": "40_album_backdrop_gate",
+      "va": "0x3041ff4",
+      "before_hex": "b319f497",
+      "before_insn": "bl #0x2d486c0",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_album_backdrop_gate_hook"
+    },
+    {
+      "id": "42_album_vga_scale",
+      "va": "0x3041638",
+      "before_hex": "481a1294",
+      "before_insn": "bl #0x34c7f58",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_album_vga_scale_hook"
+    },
+    {
+      "id": "43_album_jdec",
+      "va": "0x3041cac",
+      "before_hex": "9b181294",
+      "before_insn": "bl #0x34c7f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_album_jdec_hook"
+    },
+    {
+      "id": "44_playback_layout_1",
+      "va": "0x33d1840",
+      "before_hex": "b6d10394",
+      "before_insn": "bl #0x34c5f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_playback_layout_hook"
+    },
+    {
+      "id": "45_playback_layout_2",
+      "va": "0x33d18ac",
+      "before_hex": "9bd10394",
+      "before_insn": "bl #0x34c5f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_playback_layout_hook"
+    },
+    {
+      "id": "46_playback_layout_3",
+      "va": "0x33d1914",
+      "before_hex": "81d10394",
+      "before_insn": "bl #0x34c5f18",
+      "branch_kind": "bl",
+      "target_symbol": "aspect_playback_layout_hook"
+    }
+  ]
+}
