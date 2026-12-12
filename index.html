@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; base-uri 'none'; connect-src 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Aspect6 · A7C II 六画幅工作台</title>
+<link rel="stylesheet" href="view.css">
+<script defer src="workflow.js"></script>
+<script defer src="media.js"></script>
+<script defer src="app.js"></script>
+<!--
+MIT License
+
+Copyright (c) 2026 MarkDonish
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+</head>
+<body>
+<header class="bar"><div class="wrap line">
+  <div class="brand"><svg width="42" height="34" viewBox="0 0 42 34" aria-hidden="true"><path d="M13 2H2v10m27-10h11v10M2 22v10h11m27-10v10H29M2 11h38M2 23h38" stroke="currentColor" stroke-width="3" fill="none"/><circle cx="21" cy="17" r="2.4" fill="currentColor"/></svg>Aspect<span>6</span></div>
+  <span class="badge">A7C II</span><span class="quiet" id="privacy">仅本机处理 · 不连接相机</span>
+  <button class="link" id="reset">重新填写</button><button id="report" class="outline">导出核对单</button>
+</div></header>
+<main class="wrap">
+  <noscript>请用开启 JavaScript 的本地浏览器打开。无需联网。</noscript>
+  <div class="intro line"><div><h1>六画幅工作台</h1><p>ILCE-7CM2 · 全画幅静态照片 · JPEG</p></div>
+    <div class="status"><strong id="summary">先补齐机身信息</strong><span>本版没有机身注入或恢复功能</span></div>
+  </div>
+  <nav id="steps" aria-label="工作流程">
+    <button data-panel="body" aria-current="step"><span>01</span>机身与构图</button>
+    <button data-panel="history"><span>02</span>改动与备份</button>
+    <button data-panel="lines"><span>03</span>机内取景</button>
+    <button data-panel="proof"><span>04</span>直出复核</button>
+  </nav>
+  <p id="notice" class="warn" role="status" hidden></p>
+
+  <section id="body" class="panel split" aria-label="机身与构图">
+    <article class="card viewer">
+      <div class="line view-title"><h2>取景预览</h2><span id="viewSource">示意图 · 3:2</span>
+      <div id="grades" class="segment" role="group" aria-label="输出尺寸"><button aria-pressed="true">L</button><button aria-pressed="false">M</button><button aria-pressed="false">S</button></div></div>
+      <div id="stage">
+        <div id="field">
+          <svg id="landscape" viewBox="0 0 900 600" role="img" aria-label="海湾日落与帆船构图示意">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#496d93"/><stop offset=".48" stop-color="#91bfcc"/><stop offset=".86" stop-color="#fbd6a9"/><stop offset="1" stop-color="#f3a480"/></linearGradient>
+              <linearGradient id="sea" x2=".13" y2="1"><stop stop-color="#7ba6b1"/><stop offset=".4" stop-color="#41798d"/><stop offset="1" stop-color="#163c59"/></linearGradient>
+              <linearGradient id="shine" x2="0" y2="1"><stop stop-color="#fff1be" stop-opacity=".92"/><stop offset="1" stop-color="#ffc29c" stop-opacity="0"/></linearGradient>
+              <pattern id="ripples" width="128" height="16" patternUnits="userSpaceOnUse"><path d="M5 4h37m26 7h52m-55-7h11m-50 8h20" stroke="#d0eff4" stroke-width="1.2" opacity=".28"/></pattern>
+            </defs>
+            <rect width="900" height="358" fill="url(#sky)"/>
+            <circle cx="585" cy="263" r="47" fill="#fff4ce"/>
+            <path fill="#fff2d7" opacity=".45" d="m360 190 150-11 142 13-118-4-99 7Zm353 21 96-11 60 3 31 10ZM40 147l100-14 81 4 99 17-122-4Z"/>
+            <path fill="#838b9c" d="m0 267 109-16 75 26 44-23 106 39 160 33 75-12 55 8 45-22 27 5 104-40 100-19v123H0Z"/>
+            <path fill="#47758a" d="m0 239 65 4 72 45 84 7 54 23 131 36H0Zm568 117 74-24 47 2 116-43 54-2 41-26v93Z"/>
+            <path fill="#275369" d="m0 290 61-4 31 12 32-3 52 36 80 26H0Zm686 66 87-15 64-27 63 1v41Z"/>
+            <path fill="url(#sea)" d="M0 355h900v245H0Z"/>
+            <path fill="url(#shine)" d="M542 355h80l-18 8 51 8-35 7 29 7-18 5 36 12-50 8 75 12-50 14 66 13-56 7 15 19H492l44-20-27-9 34-14-38-10 19-8-32-4 63-24-46-8 38-9-15-8Z"/>
+            <rect y="356" width="900" height="244" fill="url(#ripples)"/>
+            <g stroke="#173c52" stroke-width="3" fill="none"><path d="M270 230q8-2 16 5 1-8 14-11m17 29q5-2 11 2 2-6 10-7m-28-37q6-2 10 2 2-6 10-7"/></g>
+            <path d="M439 308v83" stroke="#19374e" stroke-width="3"/><path d="m435 312-39 68h39Zm8 13 28 55h-28Z" fill="#fff7d9"/>
+            <path fill="#142e43" d="M387 387h93l-14 12h-64Z"/><path d="M406 406h60l-24 9h-17Z" fill="#25465c"/>
+            <path d="m0 415 53 15 32 22 33-9 29 17 5 10 51 26 11 23 62 22 51 59H0Zm900 6-72 10-14 8-26-2-21 30-43 9-33 26-111 28-68 70h388Z" fill="#153c4c"/>
+            <path fill="#102e3d" d="M0 549 77 517l49 11 63 31 92 41H0Zm900-78-58 8-36 52-66 9-21 37-114 23h295Z"/>
+          </svg>
+          <canvas id="photo" hidden></canvas>
+          <div id="mask" aria-hidden="true"><i></i><i></i></div>
+        </div>
+      </div>
+      <div class="line dimensions"><strong id="currentRatio"></strong><span id="dimensions"></span><span id="offset"></span></div>
+      <div id="ratios" role="group" aria-label="预览画幅"></div>
+      <div class="actions">
+        <button class="outline" id="pick">选一张 3:2 原图</button>
+        <button id="one" disabled>导出当前副本</button><button class="link" id="all" disabled>六档打包</button>
+        <button class="link" id="removePhoto" hidden>移除</button>
+      </div>
+      <input id="openPhoto" hidden type="file" accept=".jpg,.jpeg,image/jpeg">
+      <p id="photoNote" role="status" class="hint">支持 3:2 全画幅 L / M / S。仅生成电脑端 JPEG 副本，保留原图。</p>
+    </article>
+
+    <article class="card">
+      <h2>我的机身</h2>
+      <p class="hint">查看「设置 → 设置选项 → 版本」中的机身版本。</p>
+      <div class="form" id="identity">
+        <label>机身型号<select id="model"><option value="unknown">尚未确认</option><option value="a7c2">A7C II · ILCE-7CM2</option><option value="other">其他机型</option></select></label>
+        <label>机身固件<select id="fw"><option value="unknown">尚未确认</option><option value="201">2.01</option><option value="200">2.00</option><option value="later">高于 2.01</option><option value="older">低于 2.00</option></select></label>
+        <label>机身状态<select id="health"><option value="unknown">尚未确认</option><option value="ok">使用正常</option><option value="issue">有异常或操作中</option></select></label>
+        <label>照片纵横比菜单<select id="menu"><option value="unknown">尚未确认</option><option value="native">只有原厂四档</option><option value="marker">四档，另见构图标记</option><option value="six">原厂四档＋完整六档</option><option value="partial">显示不全或有异常</option></select></label>
+        <label class="wide">除六画幅之外的改动记录<select id="historyType"><option value="unknown">二手机或改动史不明确</option><option value="stock">经核实，无其他改动</option><option value="tuned">仅使用机内菜单调参</option><option value="third">刷过外观、视频或其他第三方功能</option></select></label>
+      </div>
+      <div class="callout">
+        <h3 id="advice">先确认机身与菜单</h3><p id="nextHint"></p>
+        <p class="small">自定义外观槽位与网格线槽位分别管理。只在菜单里调过颜色，请选「仅使用机内菜单调参」。</p>
+      </div>
+      <button class="next" data-go="history">核对已有改动与备份 <span>→</span></button>
+      <p class="hint">修改机身信息会清空后续的档位与校验记录。更换相机请先导出核对单，再重新填写。</p>
+    </article>
+  </section>
+
+  <section id="history" hidden class="panel split equal" aria-label="改动与备份">
+    <article class="card">
+      <h2>保留原有功能</h2>
+      <p id="historySummary" class="hint"></p>
+      <div id="modifications" hidden>
+        <p>选择所有曾刷过的功能。逐项对照自己和原维护者的版本记录，查不到的内容保留「不确定」。</p>
+        <div id="featureList"></div>
+      </div>
+      <p class="callout">单独移除六画幅时，应保留先前的外观及后来新增的功能。早期备份可能不包含这些改动。</p>
+      <h3>仍需核实</h3><ul id="issues" class="bullets"></ul>
+      <button data-go="body" class="link">← 返回机身资料</button>
+    </article>
+    <article class="card">
+      <h2>这台机身留了什么</h2>
+      <label>最能说明当前情况的备份<select id="backup"><option value="unknown">没有确认</option><option value="none">没有备份</option><option value="settings">仅有菜单设置文件</option><option value="early">早期的本机部分检查点</option><option value="current">已有本机当前状态记录</option><option value="foreign">来源于其他机身</option></select></label>
+      <p id="backupHint" class="hint"></p>
+      <div class="divider"></div>
+      <h3>本地双份比对 · 可跳过</h3>
+      <p class="hint">只选择同一次备份的两个副本。支持 ZIP 或 DAT，每份不超过 128 MiB。只比较内容，不解压或读取机身信息。</p>
+      <div class="pair">
+        <button class="outline" id="pickA">选择副本 A</button>
+        <button class="outline" id="pickB">选择副本 B</button>
+        <input type="file" id="fileA" hidden accept=".zip,.dat">
+        <input type="file" id="fileB" hidden accept=".zip,.dat">
+      </div>
+      <div class="result" id="pairStatus" role="status"></div>
+      <button class="link" id="clearPair">清除两份选择</button>
+      <p class="hint">SHA-256 相同只能说明两次所选内容相同。浏览器无法确认是否重复选择了同一个文件，也无法证明原厂状态、备份独立性或恢复能力。</p>
+      <button class="next" data-go="lines">查看网格线方案 <span>→</span></button>
+    </article>
+  </section>
+
+  <section id="lines" hidden class="panel split equal" aria-label="机内取景">
+    <article class="card">
+      <h2>为六个比例安排取景框</h2>
+      <p>机内以 <b>3:2</b> 拍摄。5:4、2.35:1 可优先选「拍摄 → 标记显示 → 纵横标记类型」。内置标记仅供构图，与项目的整数裁切边界可能略有不同。</p>
+      <p class="callout"><b>每次只用一种参考线。</b> 使用 PNG 前关闭「纵横标记」，否则网格会跟随标记视角变化。改用内置标记时关闭网格线。拍摄时用了内置标记的 JPEG，也可以在「播放 → 编辑 → 裁切」另存。</p>
+      <p class="hint">其他四档可用索尼自定义网格线。该功能需要 2.00 或更高版本及付费许可，供应范围因地区而异。没有许可也能使用电脑端取景与出片。</p>
+      <label>已启用自定义网格线许可<select id="license"><option value="unknown">尚不确定</option><option value="yes">已启用，能看到自定义 1 到 4</option><option value="no">未启用或没有该功能</option></select></label>
+      <h3>只使用确认空闲的位置</h3>
+      <div class="form" id="slots"></div>
+      <div class="line"><h3>希望优先分配的画幅</h3><button id="defaults" class="link">恢复推荐顺序</button></div>
+      <p class="hint">按勾选顺序分配，最多四档。空位不足时仅打包排在前面的档位。</p>
+      <div id="preferences"></div>
+      <label>拍摄时的 JPEG 尺寸<select id="gridGrade"><option>L</option><option>M</option><option>S</option></select></label>
+    </article>
+    <article class="card">
+      <h2>本次构图线清单</h2>
+      <div id="planTable"></div>
+      <p class="callout" id="planNote" aria-live="polite"></p>
+      <button id="exportLines" disabled>保存所选网格线 ZIP</button>
+      <p id="gridResult" class="hint" role="status"></p>
+      <details open>
+        <summary>如何使用官方网格线</summary>
+        <ol class="bullets">
+          <li>先对照已有功能。请保留原网格线和原文件，跳过未知或已用的位置。</li>
+          <li>将 ZIP 解压到电脑。只把相应 PNG 放到已备份的 exFAT SD 卡的 <code>/PRIVATE/SONY/PRO/GRIDLINE/</code> 内。遇同名文件先停下，不要替换目录或格式化卡。</li>
+          <li>在「拍摄 → 拍摄显示 → 网格线类型」选择对应的空位，按拨轮右侧选「导入」，核对预览和文件名后再确认。打开网格线显示，检查横竖方向。需要停用时关闭网格线显示或切回原类型。</li>
+        </ol>
+      </details>
+      <p class="hint">线条内缘约为取景边界。注册会把 PNG 存入机身。删除卡上文件不会清掉已注册的线。请勿为清除网格线初始化相机。</p>
+      <button data-go="proof" class="next">核对已有直出照片 <span>→</span></button>
+    </article>
+  </section>
+
+  <section id="proof" hidden class="panel split" aria-label="直出复核">
+    <article class="card">
+      <h2>按拍摄档位核对原片</h2>
+      <p>先选阶段和来源，再点击对应格子选择该档照片。按原图宽高逐张核对，换档误拍不会自动改计到其他格子。</p>
+      <div class="form">
+        <label>当前复核阶段<select id="phase"><option value="baseline">原厂四档对照</option><option value="existing">已有六画幅的机身</option><option value="removed">单独移除后复核</option></select></label>
+        <label>本次照片来源<select id="origin"><option value="unknown">未核实</option><option value="original">全画幅相机直出 JPEG</option><option value="marker">仅按构图标记判断</option><option value="playback">回放另存</option><option value="edited">机外处理或导出</option></select></label>
+      </div>
+      <p class="hint">切换复核阶段或来源会清空本页记录，之前的结果请先导出。每张不超过 64 MiB。</p>
+      <div id="proofNote" role="status" class="callout"></div>
+      <div class="line"><h3 id="counts"></h3><button class="link" id="clearProof">清空本页</button></div>
+      <div id="matrix"></div>
+      <input type="file" id="original" hidden accept=".jpeg,.jpg,image/jpeg">
+      <p class="hint">使用照片主图的长边与短边。尺寸相符不能证明直出来源。本工具导出的副本含识别标记，重新编码或清理元数据可能移除标记。</p>
+    </article>
+    <article class="card">
+      <h2>复核应该保留的功能</h2>
+      <p id="phaseHint" class="hint"></p>
+      <div id="functional"></div>
+      <div class="callout" id="conclusion" role="status"></div>
+      <button class="next" id="reportEnd">导出本次核对单 <span>↓</span></button>
+      <p class="hint">报告仅含选项、构图线计划、尺寸和复核结论，不含照片、备份、原文件名、路径、序列号或文件摘要。分享前请自行检查。</p>
+    </article>
+  </section>
+  <footer class="line"><span>ASPECT6 / 0.1 · 社区离线工具，与 Sony 无隶属关系</span><span>刷新后清空记录 · 私有备份请勿公开</span></footer>
+  <dialog id="confirmReset"><h2>重新填写机身资料？</h2><p>当前选择、原图预览和核对结果都会从此页清除。电脑上的文件不会改变。</p>
+    <div class="actions"><button class="outline" id="cancel">保留记录</button><button id="confirm">清空并返回首页</button></div>
+  </dialog>
+</main>
+</body>
+</html>
