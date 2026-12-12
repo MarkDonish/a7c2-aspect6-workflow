@@ -196,6 +196,7 @@
       };
     }
     $('featureList').onchange=e=>{
+      $('retainedRecord').checked=false;
       const id=e.target.id.split('-').filter(s=>Object.hasOwn(A.features,s))[0];
       const label=A.features[id]?.[0];
       for(const [key,value] of observations){
@@ -246,7 +247,10 @@
     };
   });
   $('clearPair').onclick=()=>{clearPair();refresh();};
-  $('backup').onchange=()=>{clearPair();refresh();};
+  function resetFileChecks(){
+    all('#fileChecklist input').forEach(box=>{box.checked=false;});
+  }
+  $('backup').onchange=()=>{clearPair();resetFileChecks();refresh();};
 
   const slots=()=>all('#slots select').map(el=>el.value);
   function buildPlanner(){
@@ -442,7 +446,7 @@
     }
     msg('summary',decision.title);
     $('notice').hidden=!(issue||p.health==='issue'||p.menu==='partial');
-    msg('notice','当前记录有异常。停止相机操作，不要为补全记录反复开关机。请联系原维护者或索尼服务。');
+    msg('notice','暂停机身操作。读写或官方更新中不要断电、拔线或取卡。记录提示和指示灯，勿重复开关机或试刷。请联系原维护者或索尼服务。');
     msg('advice',decision.title);
     msg('nextHint',decision.customCheck
       ?'在第四步核对已有原片，不需要网格线许可。请勿重复安装。'
@@ -462,7 +466,7 @@
     all('#featureList select,#slots select,#backup,#license,#origin,#gridGrade').forEach(s=>s.selectedIndex=0);
     priorities=A.recommended.slice();
     $('phase').value=current().menu==='six' && current().fw==='201'?'existing':'baseline';
-    clearPair();resetChecks();refresh();
+    clearPair();resetFileChecks();resetChecks();refresh();
   }
   $('identity').onchange=clearDownstream;
   $('reset').onclick=()=>{if(!working) $('confirmReset').showModal();};
@@ -476,14 +480,16 @@
 
   function report(){
     if(checking || pair==='reading') return;
-    const out=['Aspect6 0.1 · 机主离线核对单','自报记录，不能证明通用兼容或恢复能力。本版不提供机内安装。','',
+    const out=['Aspect6 0.2 · 机主离线核对单','自报记录，不能证明通用兼容或恢复能力。本版不提供机内安装。','',
       '一　机身资料',...['model','fw','health','menu','historyType'].map(choiceText),decision.title,'',
       '二　保留项与备份'];
     for(const mod of modifications()){
       const [title,keep]=A.features[mod.type];
       out.push(title+' · '+Object.keys(modChoices).map(k=>selected(mod.type+'-'+k)).join(' / '),'复核　'+keep);
     }
-    out.push(choiceText('backup'),backupText[current().backup],A.pairs[pair],
+    out.push(choiceText('backup'),backupText[current().backup],
+      ...all('#fileChecklist input').map(box=>(box.checked?'[自报完成] ':'[未确认] ')+box.parentElement.textContent),
+      '文件取回不代表机身可恢复。异常时停止测试，读写或官方更新中不要断电、拔线或取卡。',A.pairs[pair],
       '摘要相同不证明恢复能力或两份副本的独立性。',...decision.notes,'','三　构图辅助',choiceText('license'));
     slots().forEach((s,i)=>{
       const sel=assignment.find(x=>x.index===i);

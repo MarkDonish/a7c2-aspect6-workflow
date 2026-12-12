@@ -3,6 +3,9 @@
 !/.gitignore
 !/README.md
 !/WORKFLOW.md
+!/BACKUP.md
+!/aspect6_backup.py
+!/test_backup.py
 !/FIELD-CHECK.md
 !/index.html
 !/view.css

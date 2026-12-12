@@ -124,6 +124,11 @@ SOFTWARE.
         <div id="featureList"></div>
       </div>
       <p class="callout">单独移除六画幅时，应保留先前的外观及后来新增的功能。早期备份可能不包含这些改动。</p>
+      <details class="callout">
+        <summary>黑屏、写卡或功能异常怎么办？</summary>
+        <p class="small">停止测试。仍在读写或官方更新时，不要断电、拔线或取卡。官方更新期间也可能暂时黑屏。不能判断状态时，先向索尼服务确认。</p>
+        <p class="small">记录最后一次正常操作、屏幕提示、指示灯和改动顺序。不要反复重启、初始化、格式化或套用他机备份。详见随包的 BACKUP.md。</p>
+      </details>
       <h3>仍需核实</h3><ul id="issues" class="bullets"></ul>
       <button data-go="body" class="link">← 返回机身资料</button>
     </article>
@@ -131,8 +136,17 @@ SOFTWARE.
       <h2>这台机身留了什么</h2>
       <label>最能说明当前情况的备份<select id="backup"><option value="unknown">没有确认</option><option value="none">没有备份</option><option value="settings">仅有菜单设置文件</option><option value="early">早期的本机部分检查点</option><option value="current">已有本机当前状态记录</option><option value="foreign">来源于其他机身</option></select></label>
       <p id="backupHint" class="hint"></p>
+      <h3>本机文件准备 · 自行确认</h3>
+      <p class="hint">原厂机也建议留一份初始记录。只在机身正常时，用「保存/加载设置 → 保存」导出设置。随包的 <code>aspect6_backup.py</code> 可复制已导出的文件并取回到电脑新目录。</p>
+      <div id="fileChecklist">
+        <label class="check"><input type="checkbox">已留存原片、视频及可导出的设置</label>
+        <label class="check"><input type="checkbox" id="retainedRecord">已记下其他功能和无法导出的设置</label>
+        <label class="check"><input type="checkbox">两份副本已分别回读并放在不同物理盘</label>
+        <label class="check"><input type="checkbox">已在新目录取回并打开代表性文件</label>
+      </div>
+      <p class="callout"><b>文件取回不代表机身可恢复。</b> 勾选只写入核对单，不会启动脚本或开放刷写。</p>
       <div class="divider"></div>
-      <h3>本地双份比对 · 可跳过</h3>
+      <h3>已有 ZIP 或 DAT 比对 · 可跳过</h3>
       <p class="hint">只选择同一次备份的两个副本。支持 ZIP 或 DAT，每份不超过 128 MiB。只比较内容，不解压或读取机身信息。</p>
       <div class="pair">
         <button class="outline" id="pickA">选择副本 A</button>
@@ -204,7 +218,7 @@ SOFTWARE.
       <p class="hint">报告仅含选项、构图线计划、尺寸和复核结论，不含照片、备份、原文件名、路径、序列号或文件摘要。分享前请自行检查。</p>
     </article>
   </section>
-  <footer class="line"><span>ASPECT6 / 0.1 · 社区离线工具，与 Sony 无隶属关系</span><span>刷新后清空记录 · 私有备份请勿公开</span></footer>
+  <footer class="line"><span>ASPECT6 / 0.2 · 社区离线工具，与 Sony 无隶属关系</span><span>刷新后清空记录 · 私有备份请勿公开</span></footer>
   <dialog id="confirmReset"><h2>重新填写机身资料？</h2><p>当前选择、原图预览和核对结果都会从此页清除。电脑上的文件不会改变。</p>
     <div class="actions"><button class="outline" id="cancel">保留记录</button><button id="confirm">清空并返回首页</button></div>
   </dialog>

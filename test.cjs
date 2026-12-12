@@ -194,3 +194,22 @@ test('Single file is self-contained and every script is hash-bound',()=>{
   assert.ok(html.includes("connect-src 'none'"));
   assert.doesNotMatch(html,/<script[^>]+src=|<link[^>]+stylesheet|fetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|navigator\.|document\.cookie|localStorage|sessionStorage|indexedDB|\.innerHTML\s*=|https?:\/\//i);
 });
+
+test('File preparation is independent of camera installation for every backup history',()=>{
+  for(const backup of ['unknown','none','settings','early','current','foreign']){
+    for(const pair of ['none','reading','same','different','error']){
+      const result=base({backup,health:'issue'},[],pair);
+      assert.equal(result.installable,false);
+      assert.equal(result.canPlan,false);
+      assert.equal(result.nativeCheck,false);
+      assert.equal(result.customCheck,false);
+      assert.equal(base({backup},[],pair).installable,false);
+    }
+  }
+  const page=require('./build.cjs')();
+  const form=page.match(/<div id="fileChecklist">([\s\S]*?)<\/div>/)?.[1] || '';
+  assert.equal((form.match(/type="checkbox"/g)||[]).length,4);
+  assert.doesNotMatch(form,/\schecked\b|type="text"/);
+  assert.match(page,/aspect6_backup\.py/);
+  assert.match(page,/文件取回不代表机身可恢复/);
+});
