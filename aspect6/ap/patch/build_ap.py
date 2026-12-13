@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline builder for Sony A7C II 2.01 patched appFw.so (Aspect6 unified AP module).
 
-1. Runs scan_ap_anchors.scan() verifying 48 native symbols, 45 hook sites,
-   158/158 widget factories, Leaf 33 relocations, and 38 custom-look spans.
+1. Verifies 58 native symbols, 45 hook sites, 158/158 widget factories,
+   Leaf 33 relocations, and all existing changes against the official image.
 2. Compiles C (with -mgeneral-regs-only) and AArch64 FP/SIMD ASM sources
    using .venv/bin/python -m ziglang cc into an intact-.symtab ELF.
 3. Appends two 64 KiB-congruent PT_LOAD segments (PHDR[6] 0x051a8000 RX and
@@ -14,7 +14,6 @@
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 from io import BytesIO
 import json
@@ -23,6 +22,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
 from elftools.elf.elffile import ELFFile
@@ -139,13 +139,16 @@ def _encode_arm64_branch(src_va: int, dst_va: int, kind: str) -> bytes:
     return struct.pack("<I", base | (imm26 & 0x03FFFFFF))
 
 
-def _compile_ap_elf() -> tuple[bytes, dict[str, int], int, int]:
-    ZIG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    elf_path = ZIG_CACHE_DIR / "ap_aspect6.elf"
+def _compile_ap_elf(
+    cache_dir: Path = ZIG_CACHE_DIR, widget_header: Path = scan_ap_anchors.OUT_WIDGET_H,
+) -> tuple[bytes, dict[str, int], int]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    elf_path = cache_dir / "ap_aspect6.elf"
     env = {
         **os.environ,
-        "ZIG_GLOBAL_CACHE_DIR": str(ZIG_CACHE_DIR / "global"),
-        "ZIG_LOCAL_CACHE_DIR": str(ZIG_CACHE_DIR / "local"),
+        "ZIG_GLOBAL_CACHE_DIR": str(cache_dir / "global"),
+        "ZIG_LOCAL_CACHE_DIR": str(cache_dir / "local"),
+        "TMPDIR": str(cache_dir),
     }
 
     objs: list[str] = []
@@ -162,10 +165,15 @@ def _compile_ap_elf() -> tuple[bytes, dict[str, int], int, int]:
     ]
 
     for c_src in C_SOURCES:
-        obj = ZIG_CACHE_DIR / (c_src + ".o")
+        obj = cache_dir / (c_src + ".o")
+        # Quoted includes search src/ first. Force the verified, guarded header
+        # before preview.c can pick up a development copy from that directory.
+        include = []
+        if c_src == "preview.c" and widget_header != scan_ap_anchors.OUT_WIDGET_H:
+            include = ["-iquote", str(widget_header.parent), "-include", str(widget_header.resolve())]
         cmd = [
             sys.executable, "-m", "ziglang", "cc",
-            *common_flags,
+            *common_flags, *include,
             "-mcpu=generic-neon-fp_armv8",
             "-mgeneral-regs-only",
             "-mno-outline-atomics",
@@ -181,7 +189,7 @@ def _compile_ap_elf() -> tuple[bytes, dict[str, int], int, int]:
         objs.append(str(obj))
 
     for s_src in ASM_SOURCES:
-        obj = ZIG_CACHE_DIR / (s_src + ".o")
+        obj = cache_dir / (s_src + ".o")
         cmd = [
             sys.executable, "-m", "ziglang", "cc",
             *common_flags,
@@ -261,21 +269,27 @@ def _build_option_table(live_bytes: bytes, spec: dict) -> bytes:
     return bytes(table)
 
 
-def build() -> dict:
-    check_output(OUT_DIR, directory=True)
-    check_output(OUT_SO)
-    check_output(OUT_MANIFEST)
+def build(profile: str = scan_ap_anchors.DEFAULT_PROFILE, baseline_dir: Path | None = None,
+          out_dir: Path | None = None) -> dict:
+    dest = scan_ap_anchors.output_dir(profile, out_dir)
+    output = dest or OUT_DIR
+    out_so, out_manifest = output / OUT_SO.name, output / OUT_MANIFEST.name
+    check_output(output, directory=True)
+    check_output(out_so)
+    check_output(out_manifest)
     if ASPECT6_LIVE_DEVICE_ENABLED:
         raise RuntimeError("ASPECT6_LIVE_DEVICE_ENABLED must remain False")
 
-    re_map = scan_ap_anchors.scan(write_files=True)
+    live_bytes, re_map = scan_ap_anchors.scan_input(True, profile, baseline_dir, dest)
     spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
-    exp_ap = spec["live_baseline_hashes"]["/usr/lib/appFw.so"]
-    live_bytes = LIVE_AP.read_bytes()
-    assert len(live_bytes) == ORIG_SIZE == exp_ap["size"]
-    assert hashlib.sha256(live_bytes).hexdigest() == exp_ap["sha256"]
+    assert len(live_bytes) == ORIG_SIZE
+    assert len(re_map["hooks"]) == 45
 
-    payload, syms, bss_size = _compile_ap_elf()
+    if dest is None:
+        payload, syms, bss_size = _compile_ap_elf()
+    else:
+        with TemporaryDirectory(dir=dest, prefix=".zig-") as cache:
+            payload, syms, bss_size = _compile_ap_elf(Path(cache), dest / scan_ap_anchors.OUT_WIDGET_H.name)
     option_table_bytes = _build_option_table(live_bytes, spec)
     assert len(option_table_bytes) == 1840
 
@@ -365,14 +379,19 @@ def build() -> dict:
     patched_bytes = bytes(patched)
 
     # 4. In-place diff audit, ELF structural validation, and custom-look preservation
-    in_place_diffs = [i for i in range(ORIG_SIZE) if live_bytes[i] != patched_bytes[i]]
-    for off in in_place_diffs:
-        assert any(lo <= off < hi for lo, hi in in_place_allowed), f"Unexpected write @ 0x{off:x}"
-    assert 0 < len(in_place_diffs) < 1024
+    cursor = diff_count = 0
+    for lo, hi in sorted(in_place_allowed):
+        assert cursor <= lo < hi <= ORIG_SIZE
+        assert live_bytes[cursor:lo] == patched_bytes[cursor:lo], f"Unexpected write before {lo:#x}"
+        diff_count += sum(a != b for a, b in zip(live_bytes[lo:hi], patched_bytes[lo:hi]))
+        cursor = hi
+    assert live_bytes[cursor:] == patched_bytes[cursor:ORIG_SIZE]
+    assert 0 < diff_count < 1024
 
     for sp in re_map["custom_look_preservation"]["spans"]:
         ss = int(sp["off_start"], 16)
         se = int(sp["off_end"], 16)
+        assert all(se <= lo or hi <= ss for lo, hi in in_place_allowed), "AP patch overlaps existing span"
         assert patched_bytes[ss:se] == live_bytes[ss:se], f"Custom-look span {ss:#x}..{se:#x} altered!"
 
     with ELFFile(BytesIO(patched_bytes)) as elf:
@@ -401,24 +420,24 @@ def build() -> dict:
         assert load_segs[2]["p_vaddr"] == RW_VA
         assert load_segs[3]["p_vaddr"] + load_segs[3]["p_memsz"] == 0x098A1CD0
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    write_output(OUT_SO, patched_bytes)
+    output.mkdir(parents=True, exist_ok=True)
+    write_output(out_so, patched_bytes)
     out_sha = hashlib.sha256(patched_bytes).hexdigest()
 
     manifest = {
         "schema": "a7c2_ap_patch_manifest_v1",
         "live_device_enabled": False,
         "input_binary": {
-            "path": LIVE_AP.name,
+            "path": re_map["binary"]["path"],
             "size": ORIG_SIZE,
-            "sha256": exp_ap["sha256"],
+            "sha256": re_map["binary"]["sha256"],
         },
         "output_binary": {
-            "path": OUT_SO.name,
+            "path": out_so.name,
             "size": len(patched_bytes),
             "size_delta": len(patched_bytes) - ORIG_SIZE,
             "sha256": out_sha,
-            "in_place_diff_bytes": len(in_place_diffs),
+            "in_place_diff_bytes": diff_count,
             "payload_text_bytes": len(payload),
             "bss_bytes": bss_size,
         },
@@ -435,20 +454,22 @@ def build() -> dict:
         "hooks": hook_records,
         "symbols": {k: hex(v) for k, v in sorted(syms.items()) if k.startswith("aspect_")},
     }
-    write_output(OUT_MANIFEST, json.dumps(manifest, indent=2) + "\n")
+    if dest is not None or baseline_dir is not None:
+        manifest["profile"] = profile
+    write_output(out_manifest, json.dumps(manifest, indent=2) + "\n")
     print(
-        f"[OK] Built {OUT_SO} (size={len(patched_bytes)} B, delta=+{len(patched_bytes) - ORIG_SIZE} B, "
-        f"in_place_diff={len(in_place_diffs)} B, text={len(payload)} B, bss={bss_size} B, "
-        f"{len(manifest['hooks'])} hooks, 38 custom-look spans preserved, sha256={out_sha})"
+        f"[OK] Built {out_so} (size={len(patched_bytes)} B, delta=+{len(patched_bytes) - ORIG_SIZE} B, "
+        f"in_place_diff={diff_count} B, text={len(payload)} B, bss={bss_size} B, "
+        f"{len(manifest['hooks'])} hooks, {len(re_map['custom_look_preservation']['spans'])} spans preserved, sha256={out_sha})"
     )
     return manifest
 
 
-def main() -> int:
-    build()
+def main(profile: str = scan_ap_anchors.DEFAULT_PROFILE, baseline_dir: Path | None = None,
+         out_dir: Path | None = None) -> int:
+    build(profile, baseline_dir, out_dir)
     return 0
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    raise SystemExit(main())
+    raise SystemExit(main(**scan_ap_anchors.cli_args(__doc__)))

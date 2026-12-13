@@ -11,9 +11,9 @@
 >
 > 1. **纯源码发布，零原厂二进制**：本仓库**仅包含原创 C / AArch64 / Thumb-2 / ARM 汇编、链接脚本、Python 构建器、离线测试与文档**，不包含任何索尼原厂固件二进制、官方升级包、预编译 `.elf` / `.so` / `.ard1`、私人相机备份或设备序列号。使用者须自备从本人相机合法提取的文件。
 > 2. **全部实机写锁默认关闭（`False`）**：`guard/m3/tools/m3_host_manager.py`（`M3_LIVE_DEVICE_ENABLED = False`）、`aspect6/ap/patch/build_ap.py`（`ASPECT6_LIVE_DEVICE_ENABLED = False`）与 `aspect6/config/aspect6_spec.json`（`"live_device_enabled": false`）均默认锁定离线模式，**禁止未授权连接或写入相机**。
-> 3. **当前构建基线仅匹配开发机 `2.01`（非纯原厂开箱即用）**：开发机在移植六画幅前已刷入第三方创意外观滤镜，`aspect6/config/aspect6_spec.json` 中校验的活体基线哈希对应该特定基线（并保留既有 6 组自定义创意外观）。**纯原厂 2.01 机身**的 `appFw.so`、`cpapp-b.bin`、`image_00_32_IPSX.uxc` 及 68 份 `string_*.uxc` 哈希不同，构建器会直接校验拒绝而不允许生成错误补丁包。**纯原厂 2.01 独立解耦构建**列为下一阶段开发计划。
-> 4. **已刷第三方功能的机主先做冲突自查**：若你的机器刷过创意外观、滤镜、菜单、自定义快门音或视频功能（如 Open Gate），请先阅读 [独立注入工作流](docs/WORKFLOW_INDEPENDENT.md) 与 [防变砖安全规范](SAFETY.md) 排查代码洞/资源槽位冲突，**严禁直接套用他机备份**。
-> 5. **未关闭的硬件边界**：Linux 启动前阶段（如 `cpapp-b.bin` / `av-cam.bin` 写入途中）发生物理掉电撕裂能否恢复（P0-01）、真实 eMMC/VFAT/ext2 物理写放大倍率、以及任意第三方功能叠加组合，目前缺乏硬件掉电夹具或跨机实证，刷写与保修风险由使用者自行承担。本项目与 Sony Corporation 无任何隶属关系。
+> 3. **多基线通用离线工作流（已完成纯原厂 `2.01` 解耦与离线/QEMU 验收，尚未实机测试）**：现支持 `stock_201`（纯原厂 `2.01`，零第三方滤镜依赖）、`dev_custom_looks_201`（原开发机 6 组创意外观基线，100% 兼容）与 `custom_201`（含其他第三方改动的 `2.01` 机身，经只读预检自动比对冲突并零碰撞逐字节保留既有第三方补丁）。离线预检与构建器已对纯原厂 `2.01` 全部 73 目标通过主机双向 SHA-256 核验与 Sony `4.9.337-scel+` 真核 QEMU 演练，但**尚未在纯原厂实体机身执行过实机写入测试**。
+> 4. **已刷第三方功能的机主先运行只读冲突预检**：若你的机器刷过创意外观、滤镜、菜单、自定义快门音或视频功能（如 Open Gate），请先运行 `aspect6/tools/preflight_baseline.py` 做只读冲突扫描并阅读 [独立注入工作流](docs/WORKFLOW_INDEPENDENT.md) 与 [防变砖安全规范](SAFETY.md)；凡存在 Hook / 代码洞 / 资源槽位重叠，工具将返回退出码 `2`（`conflict_blocked`）并拒绝产出补丁包，**严禁直接套用他机备份**。
+> 5. **未关闭的硬件边界**：Linux 启动前阶段（如 `cpapp-b.bin` / `av-cam.bin` 写入途中）发生物理掉电撕裂能否恢复（P0-01）、真实 eMMC/VFAT/ext2 物理写放大倍率、纯原厂实体机身实拍验证、以及任意第三方功能叠加组合，目前缺乏硬件掉电夹具或跨机实证，刷写与保修风险由使用者自行承担。本项目与 Sony Corporation 无任何隶属关系。
 
 ---
 
@@ -49,7 +49,8 @@
 │   ├── avcam/                    # av-cam.bin 补丁：缩略图比例与传感器帧尺寸重同步
 │   ├── mpr/                      # libmpr.so 补丁：SOF0 EXIF 写入修正 + 18 组回放布局识别
 │   ├── resources/                # 零偏移 donor 迁移插槽：18 枚 RGBA4444 LZ4K 图标 + 68 份语言库扩槽
-│   ├── integration/              # 73 文件总装、v2 差分打包与 Sony 4.9.337-scel+ QEMU 持久化多重启测试
+│   ├── integration/              # 73 文件总装、v2 差分打包与 Sony 4.9.337-scel+ QEMU 持久化多重启测试（含 stock_201 端到端）
+│   ├── tools/                    # 通用多基线入口：preflight_baseline.py 只读冲突预检 + build_universal.py 一键离线总装
 │   └── applier/                  # Gate 3 机内 JIT 差分写入器（_init 自毁 + clone 脱钩）与宿主机编排
 ├── guard/                        # M3 & v2 防变砖早启守卫（Boot-Guard）与备份探测套件
 │   ├── src/ & include/           # 零依赖 AArch64 v2 事务守卫 aspect_tx.c + v1 兼容 bootin_shim.c
@@ -84,19 +85,41 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
   scripts/test_firmware_inputs.py
 ```
 
-### 3. 自备提取基线后的离线构建链路
+### 3. 通用多基线只读预检与一键离线构建链路（`stock_201` / `dev_custom_looks_201` / `custom_201`）
 
-从本人相机通过只读方式提取基线文件并放入被 `.gitignore` 忽略的本地私有目录（`backups/`、`extracted/`）后，依次运行纯离线构建（默认全部写锁保持 `False`）：
+从本人相机通过只读方式提取 73 份基线文件（放入被 `.gitignore` 忽略的本地私有目录，如 `backups/<my_camera>/original`）后，可直接通过通用离线入口完成**只读冲突预检 → 五层参数化构建 → 73 文件 v2 差分包与 `aspect_tx_shim.elf` 编译 → 主机 73/73 双向 SHA-256 闭环核验**（默认全部实机写锁保持 `False`）：
 
 ```bash
-python3 aspect6/resources/build_resources.py
-python3 aspect6/avcam/build_avcam.py
-python3 aspect6/mpr/build_mpr.py
-python3 aspect6/cp/patch/build_cp.py
-python3 aspect6/ap/re/scan_ap_anchors.py
-python3 aspect6/ap/patch/build_ap.py
-python3 aspect6/integration/build_aspect6_all.py
-python3 guard/tools/build_shim.py
+# 1) 只读冲突与基线预检（不修改任何输入；存在冲突时返回退出码 2）
+python3 aspect6/tools/preflight_baseline.py \
+  --baseline-dir <owner_backup_dir> \
+  --official-dir <official_201_dir> \
+  --json-out out/preflight_report.json \
+  --md-out out/preflight_report.md
+
+# 2) 通用一键离线总装（--profile auto 自动识别 stock_201 / dev_custom_looks_201 / custom_201）
+#    注：纯原厂 2.01 备份可直接省略 --official-dir；含第三方改动的 custom_201 须传入 --official-dir 做精确 diff 保护
+python3 aspect6/tools/build_universal.py \
+  --baseline-dir <owner_backup_dir> \
+  --out-dir out/universal_build \
+  --profile auto \
+  [--official-dir <official_201_dir>]
+```
+
+- **支持的三种离线 Profile**：
+  - `stock_201`：纯原厂 `2.01`（零第三方创意外观依赖）。离线已验证：AP 45/45 Hook + Leaf 33 + 选项表 + PHDR[0..5] + 4 条 `.rela.dyn` 全匹配；CP 14/14 Hook + 3 处代码洞全零净空；3,511 枚原厂图标与 68 份原厂语言库零冲突；`tx_generation = 77178422efc37dd6388323837f5440334c6ba9b5718260616cf78e6d7b7fcd27`；前向 ARD1 `86,452 B`、回滚 ARD1 `16,028 B`、最坏逻辑写入 `496,366 B`（`< 1 MiB`）；零 SIMD `aspect_tx_shim.elf`（`25,584 B`）；主机 73/73 双向 SHA-256 全匹配，并在 Sony `4.9.337-scel+` 真核 QEMU 中通过前向落地、超时自动回滚与 P0-06 损坏状态自动回滚（全部 73/73 复原）。
+  - `dev_custom_looks_201`：原开发机含 6 组自定义创意外观的 `2.01` 基线（逐字节向后兼容，完整保留既有 6 组外观）。
+  - `custom_201`：已刷其他第三方功能的 `2.01` 机身；必须同时提供官方 `2.01` 提取件以计算精确差异区间，凡与 Aspect6 任一 Hook、代码洞或 UXC 槽位重叠立即 `conflict_blocked`（退出码 `2`）阻断，无重叠时在前向与回滚双方向逐字节保留原有第三方改动。
+
+若需分步单独调试各层构建器，亦支持传 `--profile <profile> --baseline-dir <dir> --out-dir <dir>`（默认参数向后兼容原开发机目录）：
+
+```bash
+python3 aspect6/resources/build_resources.py --profile stock_201 --baseline-dir <owner_backup_dir> --out-dir out/resources
+python3 aspect6/avcam/build_avcam.py --baseline-dir <owner_backup_dir> --out-dir out/avcam
+python3 aspect6/mpr/build_mpr.py --baseline-dir <owner_backup_dir> --out-dir out/mpr
+python3 aspect6/cp/patch/build_cp.py --profile stock_201 --baseline-dir <owner_backup_dir> --out-dir out/cp
+python3 aspect6/ap/patch/build_ap.py --profile stock_201 --baseline-dir <owner_backup_dir> --out-dir out/ap
+python3 aspect6/integration/build_aspect6_all.py --profile stock_201 --baseline-dir <owner_backup_dir> --out-dir out/bundle
 python3 guard/tools/build_aspect_tx_shim.py
 ```
 

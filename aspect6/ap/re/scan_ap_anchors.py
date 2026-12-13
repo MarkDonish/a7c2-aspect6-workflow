@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Offline reverse-engineering verifier & header generator for A7C II 2.01 appFw.so.
 
-Verifies from backups/gate1_live_20261123_full_primary/original/appFw.so:
-  - Live baseline identity & 38 coalesced custom-look diff spans vs extracted/targets/appFw.so
+Verifies a selected offline 2.01 appFw.so:
+  - Baseline identity and coalesced spans vs extracted/targets/appFw.so
   - ELF64 PHDR layout (unmapped VA gap 0x051a8000..0x051b7000, section headers < 0x5f58000)
   - Stock 4-row aspect_option_table (0x05993618, 184 B stride), Leaf 33, 4 .rela.dyn entries
-  - All 52 native A7C2 symbols (PLT stubs, model accessors, preview/selection/fn/menu/autoreview)
+  - All 58 native A7C2 symbols (PLT stubs, model accessors, preview/selection/fn/menu/autoreview)
   - All 45 in-place AArch64 B/BL hook sites via Capstone disassembly
-  - All 158 (0x9e) primary and alternate widget factory allocation sizes -> writes
-    aspect6/ap/src/native_widget_allocation.h
+  - All 158 (0x9e) primary and alternate widget factory allocation sizes
 
-Writes aspect6/ap/re/ap_a7c2_201_map.json.
+Redirect both the map and the widget header with --out-dir.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+from io import BytesIO
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -33,13 +34,70 @@ RE_DIR = Path(__file__).resolve().parent
 AP_DIR = RE_DIR.parent
 WORKSPACE = AP_DIR.parents[1]
 sys.path.insert(0, str(WORKSPACE / "aspect6/config"))
-from offline_paths import SPEC_PATH, load_spec, write_output  # noqa: E402
+from offline_paths import SPEC_PATH, check_output, load_spec, write_output  # noqa: E402
 
 _input_paths = load_spec()["paths"]
 LIVE_AP = Path(_input_paths["live_baseline_dir"]) / "appFw.so"
 ORIG_AP = Path(_input_paths["official_extracted_dir"]) / "appFw.so"
 OUT_JSON = RE_DIR / "ap_a7c2_201_map.json"
 OUT_WIDGET_H = AP_DIR / "src/native_widget_allocation.h"
+DEFAULT_PROFILE = "dev_custom_looks_201"
+PROFILES = (DEFAULT_PROFILE, "stock_201", "custom_201")
+STOCK_SHA256 = "2ea02f7ecbc5bb917316fe8ef4ce5ffd87eb66efaae78ba2ce11420552df539b"
+
+
+def cli_args(description: str) -> dict:
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE)
+    parser.add_argument("--baseline-dir", type=Path)
+    parser.add_argument("--out-dir", type=Path)
+    return vars(parser.parse_args())
+
+
+def resolve_profile(spec: dict, profile: str, baseline_dir: Path | None) -> tuple[Path, str | None]:
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown AP profile: {profile!r}")
+    if ASPECT6_LIVE_DEVICE_ENABLED or spec["live_device_enabled"] is not False:
+        raise RuntimeError("Only offline AP scans are supported")
+    config = spec.get("profiles", {}).get(profile) or {}
+    key = "/usr/lib/appFw.so"
+    if profile == DEFAULT_PROFILE:
+        default = spec["paths"]["live_baseline_dir"]
+        expected = spec["live_baseline_hashes"][key]["sha256"]
+    else:
+        default = config.get("default_baseline_dir", "backups/stock_201_20261028/original")
+        expected = STOCK_SHA256 if profile == "stock_201" else None
+    if expected and config.get("core_hashes", {}).get(key, {}).get("sha256", expected) != expected:
+        raise ValueError("Inconsistent appFw.so profile hash")
+    root = WORKSPACE / os.environ.get("ASPECT6_DATA_ROOT", ".")
+    return (baseline_dir or root / default) / LIVE_AP.name, expected
+
+
+def output_dir(profile: str, out_dir: Path | None) -> Path | None:
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown AP profile: {profile!r}")
+    if out_dir is None and profile != DEFAULT_PROFILE:
+        return AP_DIR / f"out_{profile}"
+    return out_dir
+
+
+def _diff_spans(data: bytes, original: bytes) -> tuple[int, list[dict]]:
+    """Skip matching blocks and coalesce changes separated by at most 64 equal bytes."""
+    count = 0
+    ranges = []
+    for start in range(0, len(data), 65536):
+        block = data[start:start + 65536]
+        if block == original[start:start + 65536]:
+            continue
+        for pos, value in enumerate(block, start):
+            if value == original[pos]:
+                continue
+            count += 1
+            if not ranges or pos > ranges[-1][1] + 64:
+                ranges.append([pos, pos + 1])
+            else:
+                ranges[-1][1] = pos + 1
+    return count, [{"off_start": hex(a), "off_end": hex(b), "bytes": b - a} for a, b in ranges]
 
 
 def va2off(va: int) -> int:
@@ -81,37 +139,66 @@ def _extract_factory_alloc(data: bytes, md: Cs, entry_va: int) -> int | None:
     return None
 
 
-def scan(write_files: bool = True) -> dict:
-    spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
-    exp_ap = spec["live_baseline_hashes"]["/usr/lib/appFw.so"]
-    live = LIVE_AP.read_bytes()
+def scan(write_files: bool = True, *, profile: str = DEFAULT_PROFILE,
+         baseline_dir: Path | None = None, out_dir: Path | None = None) -> dict:
+    return scan_input(write_files, profile, baseline_dir, out_dir)[1]
+
+
+def scan_input(write_files: bool, profile: str, baseline_dir: Path | None,
+               out_dir: Path | None) -> tuple[bytes, dict]:
+    """Return the exact bytes verified by the scanner alongside their map."""
+    spec = load_spec(SPEC_PATH)
+    source, expected = resolve_profile(spec, profile, baseline_dir)
+    dest = output_dir(profile, out_dir)
+    map_path = OUT_JSON if dest is None else dest / OUT_JSON.name
+    header_path = OUT_WIDGET_H if dest is None else dest / OUT_WIDGET_H.name
+    if write_files and dest is not None:
+        check_output(dest, directory=True)
+        protected = (LIVE_AP.parent, ORIG_AP.parent, WORKSPACE / "backups",
+                     WORKSPACE / "extracted", WORKSPACE / "refs", RE_DIR, OUT_WIDGET_H.parent)
+        resolved = dest.resolve()
+        if (resolved == source.resolve().parent or any(resolved.is_relative_to(p.resolve()) for p in protected)
+                or (profile != DEFAULT_PROFILE and resolved == AP_DIR / "out")):
+            raise ValueError("AP output overlaps a protected directory")
+    if not source.is_file() or source.stat().st_size != 99960744:
+        raise ValueError("Invalid appFw.so size")
+    live = source.read_bytes()
     orig = ORIG_AP.read_bytes()
-    assert len(live) == len(orig) == exp_ap["size"]
-    if hashlib.sha256(orig).hexdigest() != spec["official_baseline_hashes"]["appFw.so"]:
+    assert len(live) == len(orig) == 99960744
+    if hashlib.sha256(orig).hexdigest() != STOCK_SHA256 or spec["official_baseline_hashes"]["appFw.so"] != STOCK_SHA256:
         raise ValueError("Unrecognized official appFw.so preimage")
     live_sha = hashlib.sha256(live).hexdigest()
-    if live_sha != exp_ap["sha256"]:
-        raise ValueError("Unsupported live appFw.so preimage for the validated ILCE-7CM2 2.01 profile")
+    if expected is not None and live_sha != expected:
+        raise ValueError(f"Unsupported appFw.so preimage for {profile}")
 
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
 
     # 1. Custom-look spans between live and official appFw.so
-    diffs = [i for i in range(len(live)) if live[i] != orig[i]]
-    spans: list[dict] = []
-    for d in diffs:
-        if not spans or d > int(spans[-1]["off_end"], 16) + 64:
-            spans.append({"off_start": hex(d), "off_end": hex(d + 1)})
-        else:
-            spans[-1]["off_end"] = hex(d + 1)
-    for sp in spans:
-        sp["bytes"] = int(sp["off_end"], 16) - int(sp["off_start"], 16)
+    diff_count, spans = _diff_spans(live, orig)
+    if profile == "stock_201":
+        assert not spans, "Stock appFw.so differs from official"
+
+    def check_anchor(off: int, length: int, name: str) -> None:
+        if live[off:off + length] != orig[off:off + length]:
+            raise ValueError(f"{name} preimage mismatch at {off:#x}")
 
     # 2. Verify ELF layout & PLT symbols
-    with LIVE_AP.open("rb") as f:
-        elf = ELFFile(f)
+    check_anchor(0, 7, "ELF identification")
+    check_anchor(16, 8, "AArch64 shared object")
+    check_anchor(52, 12, "ELF header layout")
+    check_anchor(0x40, 6 * 56, "PHDR layout")
+    check_anchor(0x5F540E8 + 6 * 64, 64, ".rela.dyn header")
+    check_anchor(va2off(0x05993618), 4 * 184, "aspect_option_table")
+    check_anchor(va2off(0x05A5EC70), 0x48, "Leaf 33")
+    with ELFFile(BytesIO(live)) as elf:
         hdr = elf.header
+        assert elf.elfclass == 64 and elf.little_endian and hdr["e_machine"] == "EM_AARCH64"
+        assert hdr["e_phentsize"] == 56
         assert hdr["e_phoff"] == 0x40
         assert hdr["e_phnum"] == 6
+        rx, rw = elf.get_segment(0), elf.get_segment(1)
+        assert rx["p_vaddr"] + rx["p_memsz"] <= 0x051A8000
+        assert rw["p_vaddr"] >= 0x051B7000
         assert hdr["e_shoff"] == 0x5F540E8 < 0x5F58000
         assert hdr["e_shnum"] == 27
         plt_sec = elf.get_section_by_name(".plt")
@@ -138,7 +225,7 @@ def scan(write_files: bool = True) -> dict:
     for name, foff, r_off, r_add in expected_relas:
         got_off, got_info, got_add = struct.unpack_from("<QQq", live, foff)
         assert (got_off, got_info, got_add) == (r_off, 0x403, r_add), f"{name} mismatch"
-        assert ra_off <= foff < ra_off + ra_sz
+        assert ra_off <= foff <= ra_off + ra_sz - 24 and (foff - ra_off) % 24 == 0
         rela_records.append({
             "name": name,
             "rela_file_off": hex(foff),
@@ -162,6 +249,7 @@ def scan(write_files: bool = True) -> dict:
         "native_selection_widget_mode": (0x01660490, "_ZN2ux6wgtsys6Widget7setModeENS0_10WidgetModeE"),
     }
     for sym, (va, mangled) in plt_checks.items():
+        check_anchor(va, 16, sym)
         assert plt_by_name[mangled] == va, f"PLT {sym}: expected 0x{va:x}, got 0x{plt_by_name[mangled]:x}"
 
     native_symbols: dict[str, int] = {sym: va for sym, (va, _) in plt_checks.items()}
@@ -213,6 +301,7 @@ def scan(write_files: bool = True) -> dict:
         "native_display_config": (0x034C5174, "stp"),
     }
     for sym, (va, expected_mnem) in code_symbols.items():
+        check_anchor(va, 4, sym)
         ins = next(md.disasm(live[va : va + 4], va))
         if expected_mnem is not None:
             assert ins.mnemonic == expected_mnem, f"{sym} @ 0x{va:08x}: got {ins.mnemonic} {ins.op_str}"
@@ -220,6 +309,7 @@ def scan(write_files: bool = True) -> dict:
 
     native_symbols["native_option_table"] = 0x05993618
     native_symbols["native_vga_layout_table"] = 0x05BA4DE8
+    check_anchor(va2off(0x05BA4DE8), 8, "native_vga_layout_table")
     assert len(native_symbols) == 58  # 11 PLT + 45 code + 2 data = 58 native_* symbols
 
     # 5. All 45 in-place hook sites verified with Capstone
@@ -272,7 +362,10 @@ def scan(write_files: bool = True) -> dict:
     ]
     hooks = []
     protected_ranges = [(int(sp["off_start"], 16), int(sp["off_end"], 16)) for sp in spans]
-    # Also ensure Leaf 33 and rela entries don't overlap custom-look spans
+    # A coalesced span can cover unchanged bytes between two custom edits.
+    count_off = va2off(0x05A5EC7C)
+    for lo, hi in ((32, 40), (56, 58), (count_off, count_off + 4)):
+        assert all(hi <= ps or lo >= pe for ps, pe in protected_ranges), "AP header/Leaf 33 overlap"
     for r in rela_records:
         ro = int(r["rela_file_off"], 16)
         ro_target = va2off(int(r["r_offset"], 16))
@@ -281,6 +374,7 @@ def scan(write_files: bool = True) -> dict:
             assert not (ro_target < pe and ro_target + 8 > ps)
 
     for hid, va, mnem, op_str, kind, sym in hook_specs:
+        check_anchor(va, 4, hid)
         ins = next(md.disasm(live[va : va + 4], va))
         assert ins.mnemonic == mnem and ins.op_str == op_str, (
             f"{hid} @ 0x{va:08x}: expected {mnem} {op_str!r}, got {ins.mnemonic} {ins.op_str!r}"
@@ -300,18 +394,25 @@ def scan(write_files: bool = True) -> dict:
     # 6. Extract all 158 (0x9e) widget factory allocation sizes (both primary & alternate tables)
     t_pri = va2off(0x051B82A0)
     t_alt = va2off(0x051B8790)
+    for start in (t_pri, t_alt):
+        check_anchor(start, 0x9E * 8, "widget factory table")
     alloc_rows: list[tuple[int, int]] = []
     for idx in range(0x9E):
         p_pri = struct.unpack_from("<Q", live, t_pri + idx * 8)[0]
         p_alt = struct.unpack_from("<Q", live, t_alt + idx * 8)[0]
         b_pri = _extract_factory_alloc(live, md, p_pri)
         b_alt = _extract_factory_alloc(live, md, p_alt)
+        for entry, size in ((p_pri, b_pri), (p_alt, b_alt)):
+            if live[entry:entry + 0x280] != orig[entry:entry + 0x280]:
+                assert size == _extract_factory_alloc(orig, md, entry), f"Widget allocation changed at {entry:#x}"
         assert b_pri is not None and b_pri > 0, f"Widget type 0x{idx:02x} primary failed (fn=0x{p_pri:x})"
         assert b_alt is not None and b_alt > 0, f"Widget type 0x{idx:02x} alt failed (fn=0x{p_alt:x})"
         alloc_rows.append(((b_pri + 127) // 128, (b_alt + 127) // 128))
 
     if write_files:
-        OUT_WIDGET_H.parent.mkdir(parents=True, exist_ok=True)
+        check_output(header_path)
+        check_output(map_path)
+        header_path.parent.mkdir(parents=True, exist_ok=True)
         h_lines = [
             "/* Auto-generated by aspect6/ap/re/scan_ap_anchors.py from live ILCE-7CM2 2.01 appFw.so. */",
             "#ifndef A7C2_NATIVE_WIDGET_ALLOCATION_H",
@@ -324,20 +425,20 @@ def scan(write_files: bool = True) -> dict:
         for idx, (u_pri, u_alt) in enumerate(alloc_rows):
             h_lines.append(f"    {{{u_pri:3d}, {u_alt:3d}}}, /* 0x{idx:02x} */")
         h_lines.extend(["};", "", "#endif"])
-        write_output(OUT_WIDGET_H, "\n".join(h_lines) + "\n")
+        write_output(header_path, "\n".join(h_lines) + "\n")
 
     payload = {
         "schema": "a7c2_ap_re_map_v1",
         "live_device_enabled": False,
         "binary": {
-            "path": LIVE_AP.name,
+            "path": source.name,
             "size": len(live),
             "sha256": live_sha,
             "new_rx_segment": {"va": "0x051a8000", "file_off": "0x5f58000", "bytes": 0x8000, "code_start": "0x051a8200"},
             "new_rw_segment": {"va": "0x051b0000", "file_off": "0x5f60000", "bytes": 0x1000, "memsz": 0x2000, "bss_start": "0x051b1000"},
         },
         "custom_look_preservation": {
-            "total_diff_bytes": len(diffs),
+            "total_diff_bytes": diff_count,
             "coalesced_span_count": len(spans),
             "zero_overlap_with_ap_patches": True,
             "spans": spans,
@@ -362,14 +463,13 @@ def scan(write_files: bool = True) -> dict:
         "hooks": hooks,
     }
     if write_files:
-        write_output(OUT_JSON, json.dumps(payload, indent=2) + "\n")
+        write_output(map_path, json.dumps(payload, indent=2) + "\n")
         print(
-            f"[OK] Wrote {OUT_JSON} ({len(native_symbols)} native syms, {len(hooks)} hooks PROVEN, "
+            f"[OK] Wrote {map_path} ({len(native_symbols)} native syms, {len(hooks)} hooks PROVEN, "
             f"{len(alloc_rows)}/158 widget factories, {len(spans)} custom-look spans verified)"
         )
-    return payload
+    return live, payload
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    scan(write_files=True)
+    scan(**cli_args(__doc__))

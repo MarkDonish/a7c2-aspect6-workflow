@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from importlib.util import module_from_spec
 from io import BytesIO
 import json
 import os
@@ -22,11 +23,15 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
 from elftools.elf.elffile import ELFFile
 
-import re_verify_mpr
+if __package__:
+    from . import re_verify_mpr
+else:
+    import re_verify_mpr
 
 if not __debug__:
     raise RuntimeError("Run without Python -O: binary invariant checks are required")
@@ -70,13 +75,13 @@ def disasm_one(md: Cs, code: bytes, va: int) -> tuple[str, str]:
     return insns[0].mnemonic, insns[0].op_str
 
 
-def compile_cave_stub() -> tuple[bytes, dict[str, int]]:
-    ZIG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    elf_out = ZIG_CACHE_DIR / "mpr_aspect6.elf"
+def compile_cave_stub(cache_dir: Path = ZIG_CACHE_DIR) -> tuple[bytes, dict[str, int]]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    elf_out = cache_dir / "mpr_aspect6.elf"
     env = os.environ.copy()
-    env["ZIG_GLOBAL_CACHE_DIR"] = str(ZIG_CACHE_DIR)
-    env["ZIG_LOCAL_CACHE_DIR"] = str(ZIG_CACHE_DIR)
-    env["TMPDIR"] = str(ZIG_CACHE_DIR)
+    env["ZIG_GLOBAL_CACHE_DIR"] = str(cache_dir)
+    env["ZIG_LOCAL_CACHE_DIR"] = str(cache_dir)
+    env["TMPDIR"] = str(cache_dir)
 
     cmd = [
         sys.executable,
@@ -124,21 +129,39 @@ def compile_cave_stub() -> tuple[bytes, dict[str, int]]:
     return payload, syms
 
 
-def build() -> dict:
-    check_output(OUT_DIR, directory=True)
-    check_output(OUT_SO)
-    check_output(OUT_MANIFEST)
-    assert re_verify_mpr.main() == 0, "re_verify_mpr failed"
-    re_map = json.loads(RE_MAP_JSON.read_text(encoding="utf-8"))
+def build(baseline_dir: Path | None = None, out_dir: Path | None = None) -> dict:
+    source = LIVE_MPR if baseline_dir is None else baseline_dir / LIVE_MPR.name
+    output = out_dir or OUT_DIR
+    binary, manifest_path = output / OUT_SO.name, output / OUT_MANIFEST.name
+    check_output(output, directory=True)
+    check_output(binary)
+    check_output(manifest_path)
+    verifier = re_verify_mpr
+    if baseline_dir is not None or out_dir is not None:
+        protected = (source.parent, WORKSPACE / "backups", WORKSPACE / "extracted", WORKSPACE / "refs")
+        if any(output.resolve().is_relative_to(path.resolve()) for path in protected):
+            raise ValueError("MPR output overlaps a protected input")
+        # The verifier takes its paths from module globals. Keep its overrides private.
+        verifier = module_from_spec(re_verify_mpr.__spec__)
+        re_verify_mpr.__spec__.loader.exec_module(verifier)
+        verifier.LIVE_MPR = source
+        verifier.OUT_JSON = output / RE_MAP_JSON.name
+        output.mkdir(parents=True, exist_ok=True)
+    assert verifier.main() == 0, "re_verify_mpr failed"
+    re_map = json.loads(verifier.OUT_JSON.read_text(encoding="utf-8"))
     assert re_map["hook_a_jpeg_exif_sof0"]["status"] == "PROVEN"
     assert re_map["hook_b_playback_jpeg_layout"]["status"] == "PROVEN"
 
     spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
-    orig_bytes = LIVE_MPR.read_bytes()
+    orig_bytes = source.read_bytes()
     assert len(orig_bytes) == EXPECTED_MPR_SIZE
     assert hashlib.sha256(orig_bytes).hexdigest() == EXPECTED_MPR_SHA256
 
-    payload, syms = compile_cave_stub()
+    if out_dir is None:
+        payload, syms = compile_cave_stub()
+    else:
+        with TemporaryDirectory(dir=output, prefix=".zig-") as cache:
+            payload, syms = compile_cave_stub(Path(cache).resolve())
     hook_a_va = syms["hook_a_jpeg_exif_sof0"]
     hook_b_va = syms["hook_b_playback_jpeg_layout"]
     pairs_va = syms["aspect6_size_pairs"]
@@ -207,21 +230,21 @@ def build() -> dict:
     assert seg0["p_filesz"] == cave_end and seg0["p_memsz"] == cave_end
     assert seg0["p_filesz"] < (seg1["p_offset"] & ~0xFFF)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    write_output(OUT_SO, patched_bytes)
+    output.mkdir(parents=True, exist_ok=True)
+    write_output(binary, patched_bytes)
     patched_sha256 = hashlib.sha256(patched_bytes).hexdigest()
-    assert OUT_SO.stat().st_size == EXPECTED_MPR_SIZE
-    assert hashlib.sha256(OUT_SO.read_bytes()).hexdigest() == patched_sha256
+    assert binary.stat().st_size == EXPECTED_MPR_SIZE
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == patched_sha256
 
     manifest = {
         "schema": "a7c2_mpr_patch_manifest_v1",
         "input_binary": {
-            "path": LIVE_MPR.name,
+            "path": source.name,
             "size": EXPECTED_MPR_SIZE,
             "sha256": EXPECTED_MPR_SHA256,
         },
         "output_binary": {
-            "path": OUT_SO.name,
+            "path": binary.name,
             "size": len(patched_bytes),
             "size_delta": len(patched_bytes) - EXPECTED_MPR_SIZE,
             "sha256": patched_sha256,
@@ -264,9 +287,9 @@ def build() -> dict:
             },
         },
     }
-    write_output(OUT_MANIFEST, json.dumps(manifest, indent=2) + "\n")
+    write_output(manifest_path, json.dumps(manifest, indent=2) + "\n")
     print(
-        f"[OK] Built {OUT_SO} (size={len(patched_bytes)} B, delta=+0 B, "
+        f"[OK] Built {binary} (size={len(patched_bytes)} B, delta=+0 B, "
         f"diff_bytes={diff_bytes} B, cave={hex(CAVE_START)}..{hex(cave_end)}, sha256={patched_sha256})"
     )
     return manifest

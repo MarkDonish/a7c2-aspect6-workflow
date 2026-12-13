@@ -47,6 +47,81 @@
       "sha256": "0c71a16edd6066e1c65a853ab216c9f4e4f17a23d714fb2793cc07fcfb3fcba4"
     }
   },
+  "default_profile": "dev_custom_looks_201",
+  "profiles": {
+    "dev_custom_looks_201": {
+      "core_hashes": {
+        "/usr/lib/appFw.so": {
+          "size": 99960744,
+          "sha256": "eaad807602ba2e9a97675b1d28624a7dd6096a231b900597b1670614c49a1091"
+        },
+        "/cp/cpapp-b.bin": {
+          "size": 18090880,
+          "sha256": "3b2454be230f7b155a986651336c628de7d3172dddf6b7bbcd7da064d6f2600b"
+        },
+        "/system/av-cam.bin": {
+          "size": 13797088,
+          "sha256": "90343f5f2edc0393ad8809d907cfe648dfd3a82ce0ef39cf06167929d8955096"
+        },
+        "/usr/lib/libmpr.so": {
+          "size": 3528576,
+          "sha256": "4fb6d886c1ac620399d09c9c2ffc074315968cf0ada764062913c4e0783fc7f9"
+        },
+        "/usr/bin/bootin.elf": {
+          "size": 23960,
+          "sha256": "dab3ce4b6c28a6c9ffd9f0b893dce1d08f3ee7302a09df87e518409e728be2f2"
+        },
+        "/usr/share/app/image_00_32_IPSX.uxc": {
+          "size": 9958180,
+          "sha256": "0c71a16edd6066e1c65a853ab216c9f4e4f17a23d714fb2793cc07fcfb3fcba4"
+        }
+      },
+      "string_baseline_table_sha256": "0153cebae06fe0613b9bd4adcc6536e312a030a2aae7256f790df187be6ab4ab",
+      "expected_ap_diff_spans": 38,
+      "expected_cp_diff_spans": 37,
+      "preserved_image_slots": [7838, 7839],
+      "preserved_string_slots": [2860, 2861, 2862, 2863, 2864, 2865],
+      "requires_custom_looks": true,
+      "strict_hash_match": true,
+      "default_baseline_dir": "backups/gate1_live_20261123_full_primary/original"
+    },
+    "stock_201": {
+      "core_hashes": {
+        "/usr/lib/appFw.so": {
+          "size": 99960744,
+          "sha256": "2ea02f7ecbc5bb917316fe8ef4ce5ffd87eb66efaae78ba2ce11420552df539b"
+        },
+        "/cp/cpapp-b.bin": {
+          "size": 18090880,
+          "sha256": "f5a477588698ef965748903b8959a39ce4f59ffd4aee4d4234ef1670f56a1428"
+        },
+        "/system/av-cam.bin": {
+          "size": 13797088,
+          "sha256": "90343f5f2edc0393ad8809d907cfe648dfd3a82ce0ef39cf06167929d8955096"
+        },
+        "/usr/lib/libmpr.so": {
+          "size": 3528576,
+          "sha256": "4fb6d886c1ac620399d09c9c2ffc074315968cf0ada764062913c4e0783fc7f9"
+        },
+        "/usr/bin/bootin.elf": {
+          "size": 23960,
+          "sha256": "dab3ce4b6c28a6c9ffd9f0b893dce1d08f3ee7302a09df87e518409e728be2f2"
+        },
+        "/usr/share/app/image_00_32_IPSX.uxc": {
+          "size": 9949936,
+          "sha256": "d5ec718d642fa8b813cf05c45bb0bc53f68b9bc4152fe003f01cdc39efc8a9db"
+        }
+      },
+      "string_baseline_table_sha256": "ffff58e184977a92c2046144dbf325c96454f4ecd649cd6c7fdedd569d3937e8",
+      "expected_ap_diff_spans": 0,
+      "expected_cp_diff_spans": 0,
+      "preserved_image_slots": [],
+      "preserved_string_slots": [],
+      "requires_custom_looks": false,
+      "strict_hash_match": true,
+      "default_baseline_dir": "backups/stock_201_20261028/original"
+    }
+  },
   "preserved_custom_looks": {
     "count": 6,
     "string_uxc_range": "0x0200AB2C..0x0200AB31",

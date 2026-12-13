@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Offline builder for Sony A7C II 2.01 patched cpapp-b.bin (Aspect6 14 Thumb-2 hooks).
 
-1. Runs scan_cp_anchors.py and validates aspect6/cp/re/cp_a7c2_201_map.json.
+1. Validates the selected baseline with scan_cp_anchors.py.
 2. Compiles C & Thumb-2/ARM sources using .venv/bin/python -m ziglang cc
    (-target thumb-freestanding-eabi -mcpu=cortex_r7 -mthumb -mfloat-abi=soft -Os).
 3. Verifies .text+.rodata fits inside [0x0011b800, 0x0011ce00) and .bss fits
    inside [0x0011d000, 0x0011d400), both 100% all-zero in live baseline.
 4. Applies the BOOT mapping wrapper and 14 Thumb-2 BL hooks.
-5. Verifies all 37 custom-look diff spans vs extracted/targets/cpapp-b.bin remain
+5. Verifies all pre-existing diff spans vs extracted/targets/cpapp-b.bin remain
    100% byte-for-byte intact, asserts size == 18,090,880 B (+0 B) and
    diff_bytes < 8192, and writes aspect6/cp/out/{cpapp-b.bin,cp_patch_manifest.json}.
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 from io import BytesIO
 import json
@@ -22,6 +21,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from capstone import (
     CS_ARCH_ARM,
@@ -131,13 +131,13 @@ def encode_thumb_bl(src_va: int, dst_va: int) -> bytes:
     return struct.pack("<HH", hw1, hw2)
 
 
-def compile_cp_payload() -> tuple[bytes, bytes, int, dict[str, int]]:
-    ZIG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    elf_out = ZIG_CACHE_DIR / "cp_aspect6.elf"
+def compile_cp_payload(cache_dir: Path = ZIG_CACHE_DIR) -> tuple[bytes, bytes, int, dict[str, int]]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    elf_out = cache_dir / "cp_aspect6.elf"
     env = os.environ.copy()
-    env["ZIG_GLOBAL_CACHE_DIR"] = str(ZIG_CACHE_DIR)
-    env["ZIG_LOCAL_CACHE_DIR"] = str(ZIG_CACHE_DIR)
-    env["TMPDIR"] = str(ZIG_CACHE_DIR)
+    env["ZIG_GLOBAL_CACHE_DIR"] = str(cache_dir)
+    env["ZIG_LOCAL_CACHE_DIR"] = str(cache_dir)
+    env["TMPDIR"] = str(cache_dir)
 
     entry_syms = sorted(
         {h[3] for h in HOOK_SPECS}
@@ -157,11 +157,11 @@ def compile_cp_payload() -> tuple[bytes, bytes, int, dict[str, int]]:
     ]
     objs: list[str] = []
     for src in [*C_SOURCES, *ASM_THUMB_SOURCES]:
-        obj = ZIG_CACHE_DIR / f"{src.name}.o"
+        obj = cache_dir / f"{src.name}.o"
         subprocess.run([sys.executable, "-m", "ziglang", "cc", *common_flags, "-mthumb", "-c", str(src), "-o", str(obj)], cwd=str(CP_DIR), env=env, check=True)
         objs.append(str(obj))
     for src in ASM_ARM_SOURCES:
-        obj = ZIG_CACHE_DIR / f"{src.name}.o"
+        obj = cache_dir / f"{src.name}.o"
         subprocess.run([sys.executable, "-m", "ziglang", "cc", *common_flags, "-marm", "-c", str(src), "-o", str(obj)], cwd=str(CP_DIR), env=env, check=True)
         objs.append(str(obj))
 
@@ -218,24 +218,23 @@ def compile_cp_payload() -> tuple[bytes, bytes, int, dict[str, int]]:
     return payload, boot_wrapper, bss_size, syms
 
 
-def build() -> dict:
-    check_output(OUT_DIR, directory=True)
-    check_output(OUT_BIN)
-    check_output(OUT_MANIFEST)
-    assert scan_cp_anchors.main() == 0, "scan_cp_anchors failed"
-    re_map = json.loads(RE_MAP_JSON.read_text(encoding="utf-8"))
+def build(profile: str = scan_cp_anchors.DEFAULT_PROFILE, baseline_dir: Path | None = None,
+          out_dir: Path | None = None) -> dict:
+    dest = scan_cp_anchors.output_dir(profile, out_dir)
+    output = dest or OUT_DIR
+    out_bin, out_manifest = output / OUT_BIN.name, output / OUT_MANIFEST.name
+    check_output(output, directory=True)
+    check_output(out_bin)
+    check_output(out_manifest)
+    live_bytes, re_map = scan_cp_anchors.scan_input(True, profile, baseline_dir, dest)
     assert len(re_map["hooks"]) == len(HOOK_SPECS)
-    assert re_map["custom_look_preservation"]["coalesced_span_count"] == 37
-
-    spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
-    assert spec["live_device_enabled"] is False
-    live_bytes = LIVE_CP.read_bytes()
-    orig_official = ORIG_CP.read_bytes()
     assert len(live_bytes) == EXPECTED_SIZE
-    assert hashlib.sha256(live_bytes).hexdigest() == EXPECTED_SHA256
-    assert len(orig_official) == EXPECTED_SIZE
 
-    payload, boot_wrapper, bss_size, syms = compile_cp_payload()
+    if dest is None:
+        payload, boot_wrapper, bss_size, syms = compile_cp_payload()
+    else:
+        with TemporaryDirectory(dir=dest, prefix=".zig-") as cache:
+            payload, boot_wrapper, bss_size, syms = compile_cp_payload(Path(cache).resolve())
     md_arm = Cs(CS_ARCH_ARM, CS_MODE_ARM | CS_MODE_LITTLE_ENDIAN)
     md_thm = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_LITTLE_ENDIAN)
 
@@ -318,24 +317,23 @@ def build() -> dict:
         assert patched_bytes[ss:se] == live_bytes[ss:se], (
             f"Custom-look span {sp['off_start']}..{sp['off_end']} modified!"
         )
-    assert patched_bytes[0x8000:0x9C9A] == live_bytes[0x8000:0x9C9A]
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    write_output(OUT_BIN, patched_bytes)
+    output.mkdir(parents=True, exist_ok=True)
+    write_output(out_bin, patched_bytes)
     out_sha = hashlib.sha256(patched_bytes).hexdigest()
-    assert OUT_BIN.stat().st_size == EXPECTED_SIZE
-    assert hashlib.sha256(OUT_BIN.read_bytes()).hexdigest() == out_sha
+    assert out_bin.stat().st_size == EXPECTED_SIZE
+    assert hashlib.sha256(out_bin.read_bytes()).hexdigest() == out_sha
 
     manifest = {
         "schema": "a7c2_cp_patch_manifest_v1",
         "live_device_enabled": False,
         "input_binary": {
-            "path": LIVE_CP.name,
+            "path": re_map["binary"]["path"],
             "size": EXPECTED_SIZE,
-            "sha256": EXPECTED_SHA256,
+            "sha256": re_map["binary"]["sha256"],
         },
         "output_binary": {
-            "path": OUT_BIN.name,
+            "path": out_bin.name,
             "size": EXPECTED_SIZE,
             "size_delta": 0,
             "sha256": out_sha,
@@ -363,19 +361,24 @@ def build() -> dict:
         "mmu_patches": mmu_records,
         "hooks": hook_records,
     }
-    write_output(OUT_MANIFEST, json.dumps(manifest, indent=2) + "\n")
+    if dest is not None or baseline_dir is not None:
+        manifest["profile"] = profile
+    if profile != scan_cp_anchors.DEFAULT_PROFILE:
+        manifest["symbols"] = {k: hex(v) for k, v in sorted(syms.items()) if k.startswith("aspect_")}
+    write_output(out_manifest, json.dumps(manifest, indent=2) + "\n")
     print(
-        f"[OK] Built {OUT_BIN} (size={EXPECTED_SIZE} B, delta=+0 B, diff_bytes={diff_count} B, "
-        f"text={len(payload)} B, bss={bss_size} B, 37 custom-look spans preserved, sha256={out_sha})"
+        f"[OK] Built {out_bin} (size={EXPECTED_SIZE} B, delta=+0 B, diff_bytes={diff_count} B, "
+        f"text={len(payload)} B, bss={bss_size} B, "
+        f"{len(re_map['custom_look_preservation']['spans'])} spans preserved, sha256={out_sha})"
     )
     return manifest
 
 
-def main() -> int:
-    build()
+def main(profile: str = scan_cp_anchors.DEFAULT_PROFILE, baseline_dir: Path | None = None,
+         out_dir: Path | None = None) -> int:
+    build(profile, baseline_dir, out_dir)
     return 0
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    raise SystemExit(main())
+    raise SystemExit(main(**scan_cp_anchors.cli_args(__doc__)))

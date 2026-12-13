@@ -48,13 +48,13 @@
 
 2. **与其它自定义开发并存的自查要求**
    - 开发机原有 **6 组创意外观** 在 `appFw.so`（38 段）、`cpapp-b.bin`（37 段）、`image_00_32_IPSX.uxc`（槽位 `130 / 7838 / 7839`）与 `string_*.uxc`（`0x0200AB2C..0x0200AB31`）存在特定补丁偏移。
-   - 若机身已刷过 **Open Gate（如 `vv2` 补丁集）**、**其他 LUT/创意外观**、**自定义快门音** 等二改，两者均会使用 `cpapp-b.bin` 代码洞或 `appFw.so` 菜单/显示钩子，**直接覆盖会导致代码洞冲突或原有功能丢失**。
-   - 必须先核对双方修改范围并建立独立变基流程，参见 [docs/WORKFLOW_INDEPENDENT.md](docs/WORKFLOW_INDEPENDENT.md) 与 [docs/ADAPTATION.md](docs/ADAPTATION.md)。
+   - 若机身已刷过 **Open Gate（如 `vv2` 补丁集）**、**其他 LUT/创意外观**、**自定义快门音** 等二改，两者均可能使用 `cpapp-b.bin` 代码洞或 `appFw.so` 菜单/显示钩子，**直接覆盖会导致代码洞冲突或原有功能丢失**。
+   - 必须先使用 `aspect6/tools/preflight_baseline.py` 对本机 73 份备份与官方 `2.01` 提取件做自动化只读冲突预检（凡重叠即以退出码 `2` / `conflict_blocked` 阻断，并生成 `preflight_report.json` 报告具体重叠偏移），再参考 [docs/WORKFLOW_INDEPENDENT.md](docs/WORKFLOW_INDEPENDENT.md) 与 [docs/ADAPTATION.md](docs/ADAPTATION.md)。
 
 ---
 
 ## 四、 尚未关闭的硬件边界（公开透明声明）
 
 - **P0-01（Linux 启动前掉电撕裂）**：当 `/cp/cpapp-b.bin` 或 `/system/av-cam.bin` 在覆盖过程本身发生物理掉电撕裂导致连 Linux 都无法引导时，软件层早启守卫无法介入。
-- **真实 Flash 写放大**：`< 1 MiB` 预算已在逻辑写入账本（`guard/tools/aspect_transaction.py`）与虚拟盘严格核算，但 VFAT/ext2 目录项与闪存控制器实际物理擦写放大未在真机 eMMC 上测得实证。
-- **纯原厂 2.01 基线解耦**：本轮代码中的基线校验哈希仍锁定于带创意外观的开发机 2.01 样本，面向纯原厂 2.01 的独立去耦合构建将在后续版本补齐。
+- **真实 Flash 写放大**：`< 1 MiB` 预算已在逻辑写入账本（`guard/tools/aspect_transaction.py`）与虚拟盘严格核算（`stock_201` 与 `dev_custom_looks_201` 均为 `496,366 B` 逻辑上界），但 VFAT/ext2 目录项与闪存控制器实际物理擦写放大未在真机 eMMC 上测得实证。
+- **纯原厂 `2.01` 与第三方 `custom_201` 实机验收缺口**：纯原厂 `2.01`（`stock_201`）与第三方非重叠合并（`custom_201`）已完成离线全链路构建、73/73 主机双向 SHA-256 核验与 Sony `4.9.337-scel+` 真核 QEMU 多重启回滚验证，但**尚未在纯原厂实体机身上完成物理刷写与实拍验收**；所有实机写入锁保持默认关闭（`False`）。

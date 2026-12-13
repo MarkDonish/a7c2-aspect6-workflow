@@ -1,8 +1,6 @@
 """Build offline UXC/UXD resource banks for A7C II (ILCE-7CM2 2.01) 6 custom aspect ratios.
 
-Reads exclusively from the live 2026-11-23 baseline specified in
-aspect6/config/aspect6_spec.json and writes patched resources strictly into
-aspect6/resources/out/. Preserves all existing 6 custom looks.
+Check the selected baseline before publishing the image and language banks.
 """
 
 from __future__ import annotations
@@ -11,6 +9,7 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -24,8 +23,14 @@ except ImportError:
     from icon_lz4k import decode, encode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "config"))
+import offline_paths  # noqa: E402
 from offline_paths import SPEC_PATH, check_output, load_spec, validate_language_table, write_output  # noqa: E402
 DEFAULT_OUT_DIR = Path(__file__).resolve().parent / "out"
+DEFAULT_PROFILE = "dev_custom_looks_201"
+PROFILES = (DEFAULT_PROFILE, "stock_201", "custom_201")
+STOCK_IMAGE = {"size": 9949936, "sha256": "d5ec718d642fa8b813cf05c45bb0bc53f68b9bc4152fe003f01cdc39efc8a9db"}
+STOCK_TABLE = "ffff58e184977a92c2046144dbf325c96454f4ecd649cd6c7fdedd569d3937e8"
+IMAGE = "image_00_32_IPSX.uxc"
 
 UXD_MAGIC = b"uxd\x07"
 UXC_MAGIC = b"uxc\x07"
@@ -75,7 +80,7 @@ def parse_uxd_records(data: bytes) -> tuple[int, int, list[dict[str, int]]]:
         width, height = struct.unpack_from("<HH", data, at + 8)
         comp_bytes, rel = struct.unpack_from("<II", data, at + relpos - 4)
         payload = at + 4 + rel
-        if payload + comp_bytes > len(data):
+        if not width or not height or not comp_bytes or payload < at + relpos + 4 or payload + comp_bytes > len(data):
             raise ValueError(f"UXD payload out of bounds at slot {index}")
         rows.append(
             {
@@ -191,13 +196,12 @@ def patch_image_bank(
     font_path: Path,
     preserved_indices: tuple[int, ...] = (7838, 7839),
 ) -> tuple[bytes, list[dict[str, Any]], dict[str, Any]]:
-    """Zero-shift insert of 18 aspect-ratio icons into live image_00_32_IPSX.uxc.
+    """Keep the descriptor table and all existing icon indices in place.
 
     Relocates a single stock icon payload (donor slot 0, 1384 B at offset 86524)
     to EOF by rewriting only its 4-byte relative pointer, freeing 1384 B inside
     the 16-bit word-addressable range [base, base + 4*0xFFFE) to hold all 18 new
-    20-byte descriptors (360 B) while leaving all other 3512 existing icons,
-    custom looks (130, 7838, 7839), and trailing metadata 100% unshifted.
+    20-byte descriptors (360 B). Every other payload stays at its original offset.
     """
     specs = build_icon_specs(aspect_ratios)
     count, base, original = parse_uxd_records(before)
@@ -309,9 +313,10 @@ def patch_image_bank(
 
     for row in original:
         new_row = updated_by_index[row["index"]]
-        for key in ("flags", "width", "height", "bytes"):
-            if new_row[key] != row[key]:
-                raise AssertionError(f"Existing icon {row['index']} field {key} changed")
+        start = row["offset"]
+        end = start + row["descriptor_bytes"] - (4 if row["index"] == donor_index else 0)
+        if new_row["offset"] != start or before[start:end] != after_bytes[start:end]:
+            raise AssertionError(f"Existing icon {row['index']} descriptor changed")
         old_pay = before[row["payload"] : row["payload"] + row["bytes"]]
         new_pay = after_bytes[new_row["payload"] : new_row["payload"] + new_row["bytes"]]
         if new_pay != old_pay:
@@ -462,9 +467,12 @@ def patch_string_bank(
         raise AssertionError("Patched string UXC length is not 4-byte aligned")
 
     _, _, _, updated = parse_string_uxc(after_bytes)
-    for slot, (_, _, raw_with_nul) in existing.items():
-        if slot not in updated or updated[slot][2] != raw_with_nul:
+    for slot, (start, end, raw_with_nul) in existing.items():
+        new_start, new_end, raw = updated[slot]
+        if raw != raw_with_nul or before[start:end] != after_bytes[new_start:new_end]:
             raise AssertionError(f"Existing string slot {slot} was modified")
+        if not needs_repack and start != new_start:
+            raise AssertionError(f"Existing string slot {slot} shifted")
     for slot, raw_with_nul, _ in new_records:
         if slot not in updated or updated[slot][2] != raw_with_nul:
             raise AssertionError(f"New string slot {slot} verification failed")
@@ -583,71 +591,121 @@ def build_preview_sheet(
     }
 
 
+def _resolve_profile(spec: dict, profile: str, baseline_dir: Path | None) -> tuple[Path, dict, str | None]:
+    if profile not in PROFILES or spec["live_device_enabled"] is not False:
+        raise ValueError(f"Unsupported offline resource profile: {profile!r}")
+    config = spec.get("profiles", {}).get(profile) or {}
+    key = f"/usr/share/app/{IMAGE}"
+    if profile == DEFAULT_PROFILE:
+        default = spec["paths"]["live_baseline_dir"]
+        image = spec["live_baseline_hashes"][key]
+        table = spec["string_baseline_table_sha256"]
+    else:
+        default = config.get("default_baseline_dir", "backups/stock_201_20261028/original")
+        image, table = (STOCK_IMAGE, STOCK_TABLE) if profile == "stock_201" else ({}, None)
+    if image and (config.get("core_hashes", {}).get(key, image) != image or
+                  config.get("string_baseline_table_sha256", table) != table):
+        raise ValueError("Inconsistent resource profile hashes")
+    root = Path(spec["paths"]["workspace"]) / os.environ.get("ASPECT6_DATA_ROOT", ".")
+    return baseline_dir or root / default, image, table
+
+
+def _read_banks(directory: Path, expected: str | None, dev_spec: dict | None) -> dict[str, bytes]:
+    table = {}
+    if dev_spec is not None:
+        gate1 = json.loads((directory.parent / "gate1_manifest.json").read_text(encoding="utf-8"))
+        table = gate1["phase_a_backups"]["uxc_files"]
+        validate_language_table(dev_spec, table)
+    names = getattr(offline_paths, "STRING_UXC_NAMES", None)
+    for folder in (directory / "uxc", directory, directory / "resources"):
+        files = sorted(folder.glob("string_*.uxc"))
+        if len(files) == 68 and (names is None or {p.name for p in files} == names):
+            break
+    else:
+        raise ValueError("Expected 68 language banks in one directory")
+    if table and {p.name for p in files} != set(table):
+        raise ValueError("Unexpected private baseline language filenames")
+    banks = {}
+    for src in files:
+        if src.is_symlink() or not src.is_file() or folder.is_symlink():
+            raise ValueError(f"Invalid language file: {src.name}")
+        with src.open("rb") as stream:
+            banks[src.name] = stream.read(table[src.name]["bytes"] + 1 if table else -1)
+    if expected:
+        actual = {name: [len(data), sha256_hex(data)] for name, data in banks.items()}
+        if sha256_hex(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()) != expected:
+            raise ValueError("Unrecognized language filenames, sizes or hashes")
+    return banks
+
+
 def build_all(
     spec_path: Path = SPEC_PATH,
     out_dir: Path = DEFAULT_OUT_DIR,
+    *,
+    profile: str = DEFAULT_PROFILE,
+    baseline_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run full offline resource build from live baseline inputs into aspect6/resources/out/."""
+    """Validate every input bank before publishing any resources."""
     spec = load_spec(spec_path)
-    live_dir = Path(spec["paths"]["live_baseline_dir"])
-    font_path = Path(spec["paths"]["arial_bold_font"])
-    aspect_ratios = spec["aspect_ratios"]
-
-    img_in_path = live_dir / "image_00_32_IPSX.uxc"
-    img_before = img_in_path.read_bytes()
-    expected_img = spec["live_baseline_hashes"]["/usr/share/app/image_00_32_IPSX.uxc"]
-    if len(img_before) != expected_img["size"] or sha256_hex(img_before) != expected_img["sha256"]:
-        raise ValueError("Live image_00_32_IPSX.uxc baseline hash/size mismatch")
-
-    gate1 = json.loads((live_dir.parent / "gate1_manifest.json").read_text(encoding="utf-8"))
-    table = gate1["phase_a_backups"]["uxc_files"]
-    validate_language_table(spec, table)
-    string_files = sorted((live_dir / "uxc").glob("string_*.uxc"))
-    if {p.name for p in string_files} != set(table):
-        raise ValueError("Unexpected private baseline language filenames")
-    banks = {}
-    for src in string_files:
-        record = table[src.name]
-        with src.open("rb") as stream:
-            data = stream.read(record["bytes"] + 1)
-        if len(data) != record["bytes"] or sha256_hex(data) != record["sha256"]:
-            raise ValueError(f"Unrecognized language file preimage: {src.name}")
-        banks[src.name] = data
-
-    if out_dir.resolve().is_relative_to(live_dir.resolve()):
-        raise ValueError("Resource output overlaps its read-only baseline")
+    live_dir, expected_img, expected_table = _resolve_profile(spec, profile, baseline_dir)
+    dev = profile == DEFAULT_PROFILE
+    if not dev and out_dir == DEFAULT_OUT_DIR:
+        out_dir = DEFAULT_OUT_DIR.with_name(f"out_{profile}")
+    workspace = Path(spec["paths"]["workspace"])
+    protected = (live_dir, Path(spec["paths"]["live_baseline_dir"]), Path(spec["paths"]["official_extracted_dir"]),
+                 workspace / "backups", workspace / "extracted", workspace / "refs")
+    resolved = out_dir.resolve()
+    if (any(resolved.is_relative_to(p.resolve()) for p in protected) or resolved / "uxc" == live_dir.resolve()
+            or (not dev and resolved == DEFAULT_OUT_DIR)):
+        raise ValueError("Resource output overlaps a protected directory")
     check_output(out_dir, directory=True)
     check_output(out_dir / "uxc", directory=True)
-    outputs = [out_dir / name for name in ("image_00_32_IPSX.uxc", "icons_preview_sheet.png", "resources_manifest.json")]
+    font_path = Path(spec["paths"]["arial_bold_font"])
+    aspect_ratios = spec["aspect_ratios"]
+    if not (live_dir / IMAGE).is_file() or (live_dir / IMAGE).is_symlink():
+        raise ValueError(f"Invalid image file: {IMAGE}")
+    img_before = (live_dir / IMAGE).read_bytes()
+    if expected_img and (len(img_before) != expected_img["size"] or sha256_hex(img_before) != expected_img["sha256"]):
+        raise ValueError(f"{IMAGE} baseline hash/size mismatch")
+    banks = _read_banks(live_dir, expected_table, spec if dev else None)
+    outputs = [out_dir / name for name in (IMAGE, "icons_preview_sheet.png", "resources_manifest.json")]
     outputs.extend(out_dir / "uxc" / name for name in banks)
     for path in outputs:
         check_output(path)
-    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # All occupied records are compared by the patchers. Only dev requires particular look slots.
+    look_slots = tuple(range(0xB2C, 0xB32)) if dev else ()
+    indices = (7838, 7839) if dev else ()
+    if profile == "custom_201":
+        if len(img_before) % 4 or any(len(data) % 4 for data in banks.values()):
+            raise ValueError("UXD/UXC banks must be word-aligned")
+        _, _, records = parse_uxd_records(img_before)
+        # Include occupied optional look slots in the legacy summary only.
+        occupied = {r["index"] for r in records}
+        indices = tuple(sorted(occupied.intersection((7838, 7839))))
+        for r in records:
+            decode(img_before[r["payload"]:r["payload"] + r["bytes"]])
+    string_manifest: dict[str, Any] = {}
+    for name, data in banks.items():
+        banks[name], string_manifest[name] = patch_string_bank(data, aspect_ratios, preserved_look_slots=look_slots)
+    repacked_count = sum(info["repacked"] for info in string_manifest.values())
+    if profile == "stock_201" and repacked_count:
+        raise ValueError("Stock language banks must remain in place")
+    img_after, icon_records, img_stats = patch_image_bank(img_before, aspect_ratios, font_path, preserved_indices=indices)
     uxc_out_dir = out_dir / "uxc"
     uxc_out_dir.mkdir(parents=True, exist_ok=True)
-
-    img_after, icon_records, img_stats = patch_image_bank(img_before, aspect_ratios, font_path)
-    img_out_path = out_dir / "image_00_32_IPSX.uxc"
+    img_out_path = out_dir / IMAGE
     write_output(img_out_path, img_after)
-
     preview_info = build_preview_sheet(img_after, aspect_ratios, out_dir / "icons_preview_sheet.png", font_path)
-
-    string_manifest: dict[str, Any] = {}
-    repacked_count = 0
     for name, data in banks.items():
-        patched_bytes, info = patch_string_bank(data, aspect_ratios)
-        write_output(uxc_out_dir / name, patched_bytes)
-        if info["repacked"]:
-            repacked_count += 1
-        string_manifest[name] = info
+        write_output(uxc_out_dir / name, data)
 
-    # Record English custom look sample from output to prove preservation
-    en_out = (uxc_out_dir / "string_english_horizontal.uxc").read_bytes()
-    _, _, en_id_base, en_entries = parse_string_uxc(en_out)
-    preserved_looks_sample = {
-        f"0x{en_id_base + slot:08X}": en_entries[slot][2][4:-1].decode("utf8")
-        for slot in range(0xB2C, 0xB32)
-    }
+    preserved_looks_sample = {}
+    if dev:
+        _, _, en_id_base, en_entries = parse_string_uxc(banks["string_english_horizontal.uxc"])
+        preserved_looks_sample = {f"0x{en_id_base + slot:08X}": en_entries[slot][2][4:-1].decode("utf8")
+                                  for slot in look_slots}
+    counts = {info["count"] for info in string_manifest.values()}
 
     manifest = {
         "schema": "a7c2_aspect6_resources_manifest_v1",
@@ -672,7 +730,7 @@ def build_all(
         "icons": icon_records,
         "preview_sheet": preview_info,
         "string_uxc": {
-            "file_count": len(string_files),
+            "file_count": len(banks),
             "repacked_files": repacked_count,
             "string_slots_inserted": [
                 {"slot": r["string_slot"], "id": r["string_id"], "label": r["label"]}
@@ -681,27 +739,32 @@ def build_all(
             "files": string_manifest,
         },
         "preserved_custom_looks": {
-            "string_range": spec["preserved_custom_looks"]["string_uxc_range"],
+            "string_range": spec["preserved_custom_looks"]["string_uxc_range"] if dev else None,
             "english_samples": preserved_looks_sample,
-            "image_indices": spec["preserved_custom_looks"]["image_uxc_new_indices"],
+            "image_indices": list(indices),
             "image_records": img_stats["preserved_indices"],
         },
         "verification": {
             "existing_icons_verified": img_stats["existing_records"],
             "new_icons_verified": img_stats["new_records"],
-            "string_files_verified": len(string_files),
-            "existing_string_slots_per_file": 2866,
-            "all_6_custom_looks_preserved": True,
+            "string_files_verified": len(banks),
+            "existing_string_slots_per_file": counts.pop() if len(counts) == 1 else None,
+            "all_6_custom_looks_preserved": True if dev else None,
         },
     }
 
+    if out_dir != DEFAULT_OUT_DIR or baseline_dir is not None:
+        manifest["profile"] = profile
+        manifest["live_device_enabled"] = False
+    if profile == "custom_201":
+        manifest["verification"]["preserved_icon_indices"] = sorted(occupied)
     manifest_path = out_dir / "resources_manifest.json"
     write_output(manifest_path, json.dumps(manifest, indent=2) + "\n")
     return manifest
 
 
-def main() -> None:
-    manifest = build_all()
+def main(profile: str = DEFAULT_PROFILE, baseline_dir: Path | None = None, out_dir: Path = DEFAULT_OUT_DIR) -> None:
+    manifest = build_all(profile=profile, baseline_dir=baseline_dir, out_dir=out_dir)
     print(
         json.dumps(
             {
@@ -719,5 +782,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE)
+    parser.add_argument("--baseline-dir", type=Path)
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    main(**vars(parser.parse_args()))

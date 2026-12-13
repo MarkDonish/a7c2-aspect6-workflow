@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Offline Capstone disassembly & binary layout proof for Sony A7C II 2.01 live cpapp-b.bin.
+"""Offline Capstone disassembly & binary layout proof for Sony A7C II 2.01 cpapp-b.bin.
 
 Never imports USB/PMCA and never modifies inputs under backups/ or extracted/.
 Proves every address, struct offset, register, ISA mode, zero cave, MMU patch,
-37 custom-look diff spans, and all 14 hook sites against the live 2026-11-23 binaries.
+existing difference spans, and all 14 hook sites against the selected baseline.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -29,7 +30,7 @@ if not __debug__:
 RE_DIR = Path(__file__).resolve().parent
 WORKSPACE = RE_DIR.parents[2]
 sys.path.insert(0, str(WORKSPACE / "aspect6/config"))
-from offline_paths import SPEC_PATH, load_spec, write_output  # noqa: E402
+from offline_paths import SPEC_PATH, check_output, load_spec, write_output  # noqa: E402
 
 _input_paths = load_spec()["paths"]
 LIVE_CP = Path(_input_paths["live_baseline_dir"]) / "cpapp-b.bin"
@@ -43,6 +44,47 @@ EXPECTED_CP_SIZE = 18090880
 EXPECTED_CP_SHA256 = "3b2454be230f7b155a986651336c628de7d3172dddf6b7bbcd7da064d6f2600b"
 EXPECTED_AVCAM_SIZE = 13797088
 EXPECTED_AVCAM_SHA256 = "90343f5f2edc0393ad8809d907cfe648dfd3a82ce0ef39cf06167929d8955096"
+ASPECT6_LIVE_DEVICE_ENABLED = False
+DEFAULT_PROFILE = "dev_custom_looks_201"
+PROFILES = (DEFAULT_PROFILE, "stock_201", "custom_201")
+STOCK_SHA256 = "f5a477588698ef965748903b8959a39ce4f59ffd4aee4d4234ef1670f56a1428"
+
+
+def cli_args(description: str) -> dict:
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE)
+    parser.add_argument("--baseline-dir", type=Path)
+    parser.add_argument("--out-dir", type=Path)
+    return vars(parser.parse_args())
+
+
+def resolve_profile(spec: dict, profile: str, baseline_dir: Path | None) -> tuple[Path, str | None]:
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown CP profile: {profile!r}")
+    if ASPECT6_LIVE_DEVICE_ENABLED or spec["live_device_enabled"] is not False:
+        raise RuntimeError("Only offline CP scans are supported")
+    config = spec.get("profiles", {}).get(profile) or {}
+    key = "/cp/cpapp-b.bin"
+    if profile == DEFAULT_PROFILE:
+        default = spec["paths"]["live_baseline_dir"]
+        expected = EXPECTED_CP_SHA256
+        assert spec["live_baseline_hashes"][key]["size"] == EXPECTED_CP_SIZE
+        assert spec["live_baseline_hashes"][key]["sha256"] == expected
+    else:
+        default = config.get("default_baseline_dir", "backups/stock_201_20261028/original")
+        expected = STOCK_SHA256 if profile == "stock_201" else None
+    if expected and config.get("core_hashes", {}).get(key, {}).get("sha256", expected) != expected:
+        raise ValueError("Inconsistent cpapp-b.bin profile hash")
+    root = WORKSPACE / os.environ.get("ASPECT6_DATA_ROOT", ".")
+    return (baseline_dir or root / default) / LIVE_CP.name, expected
+
+
+def output_dir(profile: str, out_dir: Path | None) -> Path | None:
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown CP profile: {profile!r}")
+    if out_dir is None and profile != DEFAULT_PROFILE:
+        return RE_DIR.parent / f"out_{profile}"
+    return out_dir
 
 
 def disasm_range(md: Cs, data: bytes, base_va: int, start_va: int, end_va: int) -> list[dict]:
@@ -72,7 +114,11 @@ def find_insn(insns: list[dict], mnemonic: str, op_substr: str = "", va: int | N
 
 def compute_diff_spans(live: bytes, orig: bytes, coalesce_gap: int = 64) -> tuple[list[int], list[dict]]:
     assert len(live) == len(orig)
-    diff_offsets = [i for i in range(len(live)) if live[i] != orig[i]]
+    diff_offsets = []
+    for start in range(0, len(live), 65536):
+        block = live[start:start + 65536]
+        if block != orig[start:start + 65536]:
+            diff_offsets.extend(i for i, value in enumerate(block, start) if value != orig[i])
     spans: list[dict] = []
     if diff_offsets:
         s = e = diff_offsets[0]
@@ -116,22 +162,38 @@ def scan_bl_callers(data: bytes, target_va: int) -> list[int]:
     return hits
 
 
-def main() -> int:
-    spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
-    assert spec["live_device_enabled"] is False
-    assert spec["live_baseline_hashes"]["/cp/cpapp-b.bin"]["size"] == EXPECTED_CP_SIZE
-    assert spec["live_baseline_hashes"]["/cp/cpapp-b.bin"]["sha256"] == EXPECTED_CP_SHA256
+def scan_input(write_files: bool, profile: str, baseline_dir: Path | None,
+               out_dir: Path | None) -> tuple[bytes, dict]:
+    """Use one immutable snapshot for every check and the subsequent build."""
+    spec = load_spec(SPEC_PATH)
+    source, expected = resolve_profile(spec, profile, baseline_dir)
+    dest = output_dir(profile, out_dir)
+    map_path = OUT_JSON if dest is None else dest / OUT_JSON.name
+    if write_files and dest is not None:
+        check_output(dest, directory=True)
+        protected = (LIVE_CP.parent, ORIG_CP.parent, WORKSPACE / "backups",
+                     WORKSPACE / "extracted", WORKSPACE / "refs", RE_DIR)
+        resolved = dest.resolve()
+        if (resolved == source.resolve().parent or any(resolved.is_relative_to(p.resolve()) for p in protected)
+                or (profile != DEFAULT_PROFILE and resolved == RE_DIR.parent / "out")):
+            raise ValueError("CP output overlaps a protected directory")
     assert spec["live_baseline_hashes"]["/system/av-cam.bin"]["size"] == EXPECTED_AVCAM_SIZE
     assert spec["live_baseline_hashes"]["/system/av-cam.bin"]["sha256"] == EXPECTED_AVCAM_SHA256
 
-    live = LIVE_CP.read_bytes()
+    if not source.is_file() or source.stat().st_size != EXPECTED_CP_SIZE:
+        raise ValueError("Invalid cpapp-b.bin size")
+    live = source.read_bytes()
     orig = ORIG_CP.read_bytes()
-    avcam = LIVE_AVCAM.read_bytes()
+    avcam_path = source.with_name(LIVE_AVCAM.name)
+    if not avcam_path.exists() and profile != DEFAULT_PROFILE:
+        avcam_path = ORIG_CP.with_name(LIVE_AVCAM.name)
+    avcam = avcam_path.read_bytes()
 
     assert len(live) == EXPECTED_CP_SIZE
-    if hashlib.sha256(live).hexdigest() != EXPECTED_CP_SHA256:
-        raise ValueError("Unsupported live cpapp-b.bin preimage for the validated ILCE-7CM2 2.01 profile")
-    if hashlib.sha256(orig).hexdigest() != spec["official_baseline_hashes"]["cpapp-b.bin"]:
+    live_sha = hashlib.sha256(live).hexdigest()
+    if expected is not None and live_sha != expected:
+        raise ValueError(f"Unsupported cpapp-b.bin preimage for {profile}")
+    if hashlib.sha256(orig).hexdigest() != STOCK_SHA256 or spec["official_baseline_hashes"]["cpapp-b.bin"] != STOCK_SHA256:
         raise ValueError("Unrecognized official cpapp-b.bin preimage")
     assert len(orig) == EXPECTED_CP_SIZE
     assert len(avcam) == EXPECTED_AVCAM_SIZE
@@ -142,12 +204,15 @@ def main() -> int:
     md_a64 = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
 
     # 1. Custom-look diff spans (live vs official)
-    diff_offsets, diff_spans_37 = compute_diff_spans(live, orig, coalesce_gap=64)
-    assert len(diff_spans_37) == 37, f"Expected 37 coalesced spans, got {len(diff_spans_37)}"
-    assert live[0x008000:0x008004] == b"A7L6"
-    assert diff_spans_37[0]["off_start"] == "0x8000" and diff_spans_37[0]["off_end"] == "0x9c9a"
-    assert any(s["off_start"] == "0xb27490" for s in diff_spans_37)
-    assert any(s["off_start"] == "0x1100b84" for s in diff_spans_37)
+    diff_offsets, diff_spans = compute_diff_spans(live, orig, coalesce_gap=64)
+    if profile == "stock_201":
+        assert not diff_spans, "Stock cpapp-b.bin differs from official"
+    elif profile == DEFAULT_PROFILE:
+        assert len(diff_spans) == 37
+        assert live[0x008000:0x008004] == b"A7L6"
+        assert diff_spans[0]["off_start"] == "0x8000" and diff_spans[0]["off_end"] == "0x9c9a"
+        assert any(s["off_start"] == "0xb27490" for s in diff_spans)
+        assert any(s["off_start"] == "0x1100b84" for s in diff_spans)
 
     # 2. Zero caves for .text/.rodata, .bss, and W^X .boot_wrapper
     text_cave = (0x0011B800, 0x0011CE00)
@@ -414,11 +479,9 @@ def main() -> int:
         ("mmu_boot_bl_hook", 0x00610B44 - CP_BASE_VA, 0x00610B48 - CP_BASE_VA),
     ] + [(h["id"], int(h["va"], 16) - CP_BASE_VA, int(h["va"], 16) - CP_BASE_VA + 4) for h in hooks]
 
-    diff_set = set(diff_offsets)
     for wname, ws, we in write_ranges:
-        for b_off in range(ws, we):
-            assert b_off not in diff_set, f"Write {wname} overlaps live diff byte 0x{b_off:x}"
-        for sp in diff_spans_37:
+        assert live[ws:we] == orig[ws:we], f"Write {wname} overlaps a changed byte"
+        for sp in diff_spans:
             ss, se = int(sp["off_start"], 16), int(sp["off_end"], 16)
             assert max(ws, ss) >= min(we, se), (
                 f"Write {wname} [0x{ws:x},0x{we:x}) overlaps span [0x{ss:x},0x{se:x})"
@@ -428,18 +491,18 @@ def main() -> int:
         "schema": "a7c2_cp_re_map_v1",
         "camera": spec["camera"],
         "binary": {
-            "path": LIVE_CP.name,
+            "path": source.name,
             "size": EXPECTED_CP_SIZE,
-            "sha256": EXPECTED_CP_SHA256,
+            "sha256": live_sha,
             "base_va": hex(CP_BASE_VA),
         },
         "custom_look_preservation": {
             "official_cp_path": ORIG_CP.name,
             "total_diff_bytes": len(diff_offsets),
             "coalesced_gap_bytes": 64,
-            "coalesced_span_count": len(diff_spans_37),
+            "coalesced_span_count": len(diff_spans),
             "zero_overlap_with_aspect6_writes": True,
-            "spans": diff_spans_37,
+            "spans": diff_spans,
             "status": "PROVEN",
         },
         "caves": {
@@ -545,11 +608,26 @@ def main() -> int:
         "hooks": hooks,
     }
 
-    write_output(OUT_JSON, json.dumps(result, indent=2) + "\n")
-    print(f"[OK] Wrote {OUT_JSON} ({len(hooks)} hooks proven, 37 custom-look spans verified zero-overlap)")
+    if write_files:
+        check_output(map_path)
+        map_path.parent.mkdir(parents=True, exist_ok=True)
+        encoded = (json.dumps(result, indent=2) + "\n").encode()
+        if not map_path.exists() or map_path.read_bytes() != encoded:
+            write_output(map_path, encoded)
+        print(f"[OK] Verified {map_path} ({len(hooks)} hooks, {len(diff_spans)} spans with zero overlap)")
+    return live, result
+
+
+def scan(write_files: bool = True, *, profile: str = DEFAULT_PROFILE,
+         baseline_dir: Path | None = None, out_dir: Path | None = None) -> dict:
+    return scan_input(write_files, profile, baseline_dir, out_dir)[1]
+
+
+def main(profile: str = DEFAULT_PROFILE, baseline_dir: Path | None = None,
+         out_dir: Path | None = None) -> int:
+    scan(profile=profile, baseline_dir=baseline_dir, out_dir=out_dir)
     return 0
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    raise SystemExit(main())
+    raise SystemExit(main(**cli_args(__doc__)))
