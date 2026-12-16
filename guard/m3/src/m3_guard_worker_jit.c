@@ -99,7 +99,7 @@ static inline int64_t sys_geteuid(void) {
 }
 
 /* Static .bss state */
-static M3WorkerRequest g_req;
+static M3WorkerRequestV2 g_req;
 static M3WorkerResult  g_res;
 static int64_t         g_preload_rc;
 static int64_t         g_jbusy_rc;
@@ -144,6 +144,18 @@ static int64_t read_file_up_to(const char *path, void *dst, size_t cap, size_t *
         if (r == 0) break;
         total += (size_t)r;
     }
+    if (total == cap) {
+        uint8_t extra;
+        int64_t r;
+        do {
+            r = sys_read((int)fd, &extra, 1);
+        } while (r == -EINTR);
+        if (r != 0) {
+            (void)sys_close((int)fd);
+            *out_len = total;
+            return r < 0 ? r : -EFBIG;
+        }
+    }
     (void)sys_close((int)fd);
     *out_len = total;
     return 0;
@@ -184,6 +196,54 @@ static int validate_guard_state_payload(const uint8_t raw[64]) {
     if (st->version != GUARD_ABI_VERSION) return 0;
     uint32_t calc = crc32_update(0, raw, offsetof(GuardState, crc32));
     return calc == st->crc32;
+}
+
+/* Mirror the phase envelope enforced by aspect_tx_boot(). */
+static int validate_v2_guard_state_payload(const uint8_t raw[68]) {
+    const AspectGuardState *st = (const AspectGuardState *)raw;
+    if (!mem_eq(st->magic, A6_TX_STATE_MAGIC, 8) || st->version != A6_TX_VERSION ||
+        crc32_update(0, raw, offsetof(AspectGuardState, crc32)) != st->crc32 ||
+        st->rollback_attempts > A6_TX_RETRIES || is_zero_sha256(st->generation)) return 0;
+    switch (st->phase) {
+    case TX_ROLLED_BACK:
+        return st->mode == GUARD_MODE_ROLLED_BACK && st->boot_pending == 0u;
+    case TX_HOLD:
+        return st->mode == GUARD_MODE_RECOVERY_REQUIRED && st->boot_pending == 1u;
+    case TX_QUEUED:
+    case TX_COMMITTED:
+        return st->mode == GUARD_MODE_FLASH_DELTA && st->boot_pending == 0u;
+    case TX_APPLYING:
+    case TX_READY:
+    case TX_TRIAL:
+    case TX_RECOVERING:
+        return st->mode == GUARD_MODE_FLASH_DELTA && st->boot_pending == 1u;
+    default:
+        return 0;
+    }
+}
+
+/* Check the original wire bytes before expanding the v1 tail by four bytes. */
+static int validate_request(void) {
+    uint8_t *wire = (uint8_t *)&g_req;
+    if (g_req_read_len == sizeof(M3WorkerRequest)) {
+        if (!mem_eq(g_req.magic, M3_REQ_MAGIC, 8) || g_req.version != M3_ABI_VERSION)
+            return -EILSEQ;
+    } else if (g_req_read_len == sizeof(M3WorkerRequestV2)) {
+        if (!mem_eq(g_req.magic, M3_REQ_V2_MAGIC, 8) || g_req.version != M3_ABI_VERSION_V2)
+            return -EILSEQ;
+    } else {
+        return -EINVAL;
+    }
+
+    size_t payload = g_req_read_len - sizeof(uint32_t);
+    uint32_t crc;
+    memcpy(&crc, wire + payload, sizeof(crc));
+    if (crc32_update(0, wire, payload) != crc) return -EILSEQ;
+    if (g_req.version == M3_ABI_VERSION) {
+        size_t start = offsetof(M3WorkerRequest, ard_size);
+        memmove(wire + offsetof(M3WorkerRequestV2, ard_size), wire + start, g_req_read_len - start);
+    }
+    return 0;
 }
 
 static int64_t check_usr_is_ro(void) {
@@ -291,6 +351,10 @@ static int64_t copy_file_verified_to_tmp(const char *src_path, const char *dst_t
             break;
         }
         if (r == 0) break;
+        if (expected_size_opt && copied + (uint64_t)r > expected_size_opt) {
+            rc = -EFBIG;
+            break;
+        }
         rc = write_exact_all((int)dfd, g_io_buf, (size_t)r);
         if (rc < 0) break;
         copied += (uint64_t)r;
@@ -422,12 +486,12 @@ static int64_t restore_stock_bootin(uint32_t stock_size) {
     return sync_directory(M3_PATH_BOOTIN_DIR);
 }
 
-static int64_t write_state_verified_atomic(const uint8_t state_bytes[64]) {
+static int64_t write_state_verified_atomic(const uint8_t *state_bytes, size_t size) {
     (void)sys_unlinkat(AT_FDCWD, M3_PATH_GUARD_STATE_TMP, 0);
     int64_t fd = sys_openat(AT_FDCWD, M3_PATH_GUARD_STATE_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return fd;
 
-    int64_t rc = write_exact_all((int)fd, state_bytes, 64);
+    int64_t rc = write_exact_all((int)fd, state_bytes, size);
     if (rc == 0) {
         rc = sys_fchmod((int)fd, 0644);
     }
@@ -442,7 +506,7 @@ static int64_t write_state_verified_atomic(const uint8_t state_bytes[64]) {
 
     size_t got = 0;
     rc = read_file_up_to(M3_PATH_GUARD_STATE_TMP, g_verify_buf, sizeof(g_verify_buf), &got);
-    if (rc < 0 || got != 64 || !mem_eq(g_verify_buf, state_bytes, 64)) {
+    if (rc < 0 || got != size || !mem_eq(g_verify_buf, state_bytes, size)) {
         (void)sys_unlinkat(AT_FDCWD, M3_PATH_GUARD_STATE_TMP, 0);
         return rc < 0 ? rc : -EIO;
     }
@@ -458,7 +522,7 @@ static int64_t write_state_verified_atomic(const uint8_t state_bytes[64]) {
 
     got = 0;
     rc = read_file_up_to(M3_PATH_GUARD_STATE, g_verify_buf, sizeof(g_verify_buf), &got);
-    if (rc < 0 || got != 64 || !mem_eq(g_verify_buf, state_bytes, 64)) {
+    if (rc < 0 || got != size || !mem_eq(g_verify_buf, state_bytes, size)) {
         return rc < 0 ? rc : -EIO;
     }
     return 0;
@@ -472,9 +536,25 @@ static int64_t ensure_guard_dirs(void) {
     return sync_directory(M3_PATH_SETTING_MNT);
 }
 
-static int64_t verify_guard_is_inactive(void) {
+static int file_contains_pin32(const char *path, const uint8_t pin[32]) {
+    size_t got = 0;
+    if (read_file_up_to(path, g_io_buf, sizeof(g_io_buf), &got) != 0 || got < 32u) return 0;
+    for (size_t i = 0; i + 32u <= got; i++) {
+        if (mem_eq(g_io_buf + i, pin, 32u)) return 1;
+    }
+    return 0;
+}
+
+static int64_t verify_guard_is_inactive(size_t *previous_size) {
+    int v2 = g_req.version == M3_ABI_VERSION_V2;
+    if (v2) {
+        struct k_stat st;
+        int64_t fwd = sys_newfstatat(AT_FDCWD, PATH_FORWARD_ARD, &st, 0);
+        if (fwd != -ENOENT) return fwd < 0 ? fwd : -EBUSY;
+    }
     size_t got = 0;
     int64_t rc = read_file_up_to(M3_PATH_GUARD_STATE, g_verify_buf, sizeof(g_verify_buf), &got);
+    if (previous_size) *previous_size = got;
     if (rc == -ENOENT) {
         static const char *const markers[] = {
             M3_PATH_GUARD_STATE_TMP, M3_PATH_RESCUE_ONCE, M3_PATH_SEN_ARMED,
@@ -492,6 +572,17 @@ static int64_t verify_guard_is_inactive(void) {
         return 0;
     }
     if (rc < 0) return rc;
+    if (v2 && got == sizeof(AspectGuardState)) {
+        const AspectGuardState *existing = (const AspectGuardState *)g_verify_buf;
+        if (!validate_v2_guard_state_payload(g_verify_buf)) return -EILSEQ;
+        if (existing->phase != TX_ROLLED_BACK) return -EBUSY;
+        if (g_req.op == M3_OP_UNINSTALL_GUARD &&
+            !file_contains_pin32(M3_PATH_BOOTIN, existing->generation)) {
+            return -EILSEQ;
+        }
+        return 0;
+    }
+    if (v2 && g_req.op != M3_OP_INSTALL_GUARD) return -EILSEQ;
     if (got != sizeof(GuardState) || !validate_guard_state_payload(g_verify_buf)) return -EILSEQ;
 
     const GuardState *existing = (const GuardState *)g_verify_buf;
@@ -505,6 +596,17 @@ static int64_t verify_guard_is_inactive(void) {
         return -EBUSY;
     }
     return 0;
+}
+
+static int valid_install_state(void) {
+    if (g_req.version == M3_ABI_VERSION_V2) {
+        const AspectGuardState *st = (const AspectGuardState *)g_req.state_payload;
+        return validate_v2_guard_state_payload(g_req.state_payload) &&
+               st->phase == TX_ROLLED_BACK && st->rollback_attempts == 0u;
+    }
+    const GuardState *st = (const GuardState *)g_req.state_payload;
+    return validate_guard_state_payload(g_req.state_payload) &&
+           st->mode == GUARD_MODE_DISABLED && st->boot_pending == 0u;
 }
 
 static void refresh_final_state_into_result(void) {
@@ -547,7 +649,8 @@ static void refresh_final_state_into_result(void) {
 
     size_t st_len = 0;
     if (read_file_up_to(M3_PATH_GUARD_STATE, g_verify_buf, sizeof(g_verify_buf), &st_len) == 0 &&
-        st_len == 64 && validate_guard_state_payload(g_verify_buf)) {
+        (g_res.version == M3_ABI_VERSION_V2 ||
+         (st_len == sizeof(GuardState) && validate_guard_state_payload(g_verify_buf)))) {
         g_res.flags |= M3_RES_FLAG_GUARD_STATE_PRESENT;
     }
 
@@ -572,7 +675,9 @@ static void __attribute__((noreturn)) run_m3_child(void) {
     int usr_rw = 0;
     int install_replaced = 0;
     int real_created_this_run = 0;
-    int guard_state_preexisted = 0;
+    uint8_t previous_state[sizeof(AspectGuardState)];
+    size_t previous_size = 0;
+    int v2 = g_req.version == M3_ABI_VERSION_V2;
     int guard_dirs_touched = 0;
     int drill_mutated = 0;
     uint8_t drill_prev_state[64];
@@ -613,23 +718,21 @@ static void __attribute__((noreturn)) run_m3_child(void) {
         g_res.step_failed = 2;
         goto cleanup_and_finish;
     }
-    if (g_req_read_len != sizeof(M3WorkerRequest)) {
+    rc = validate_request();
+    if (rc < 0) {
+        g_res.status_rc = (int32_t)rc;
+        g_res.step_failed = 2;
+        goto cleanup_and_finish;
+    }
+    if (v2 && g_req.op == M3_OP_ARM_HARMLESS_DRILL) {
+        g_res.status_rc = -EOPNOTSUPP;
+        g_res.step_failed = 2;
+        goto cleanup_and_finish;
+    }
+    if (v2 && (g_req.flags & ~M3_REQ_FLAG_WBI_DROP)) {
         g_res.status_rc = -EINVAL;
         g_res.step_failed = 2;
         goto cleanup_and_finish;
-    }
-    if (!mem_eq(g_req.magic, M3_REQ_MAGIC, 8) || g_req.version != M3_ABI_VERSION) {
-        g_res.status_rc = -EILSEQ;
-        g_res.step_failed = 2;
-        goto cleanup_and_finish;
-    }
-    {
-        uint32_t req_crc = crc32_update(0, (const uint8_t *)&g_req, offsetof(M3WorkerRequest, crc32));
-        if (req_crc != g_req.crc32) {
-            g_res.status_rc = -EILSEQ;
-            g_res.step_failed = 2;
-            goto cleanup_and_finish;
-        }
     }
 
     /* Step 3: Query statfs("/usr") and statfs("/setting") */
@@ -683,10 +786,7 @@ static void __attribute__((noreturn)) run_m3_child(void) {
             goto cleanup_and_finish;
         }
         if (is_zero_sha256(g_req.expected_stock_bootin_sha256) ||
-            is_zero_sha256(g_req.expected_shim_sha256) ||
-            !validate_guard_state_payload(g_req.state_payload) ||
-            ((const GuardState *)g_req.state_payload)->mode != GUARD_MODE_DISABLED ||
-            ((const GuardState *)g_req.state_payload)->boot_pending != 0) {
+            is_zero_sha256(g_req.expected_shim_sha256) || !valid_install_state()) {
             g_res.status_rc = -EILSEQ;
             g_res.step_failed = 10;
             goto cleanup_and_finish;
@@ -701,7 +801,10 @@ static void __attribute__((noreturn)) run_m3_child(void) {
             g_res.step_failed = 11;
             goto cleanup_and_finish;
         }
-        if (shim_sz == 0 || !mem_eq(shim_sha, g_req.expected_shim_sha256, 32)) {
+        if (shim_sz == 0 || (v2 && shim_sz > 32768u) ||
+            !mem_eq(shim_sha, g_req.expected_shim_sha256, 32) ||
+            (v2 && !file_contains_pin32(M3_PATH_SHIM,
+                                        ((const AspectGuardState *)g_req.state_payload)->generation))) {
             g_res.status_rc = -EILSEQ;
             g_res.step_failed = 11;
             goto cleanup_and_finish;
@@ -749,19 +852,14 @@ static void __attribute__((noreturn)) run_m3_child(void) {
             goto cleanup_and_finish;
         }
 
-        rc = verify_guard_is_inactive();
+        rc = verify_guard_is_inactive(&previous_size);
         if (rc < 0) {
             g_res.status_rc = (int32_t)rc;
             g_res.step_failed = 18;
             goto cleanup_and_finish;
         }
-        {
-            int64_t gs_fd = sys_openat(AT_FDCWD, M3_PATH_GUARD_STATE, O_RDONLY, 0);
-            if (gs_fd >= 0) {
-                guard_state_preexisted = 1;
-                (void)sys_close((int)gs_fd);
-            }
-        }
+        /* Reuse the exact bytes that passed admission, including a legacy envelope. */
+        if (v2 && previous_size) memcpy(previous_state, g_verify_buf, previous_size);
 
         /* Step 13: Remount /usr rw */
         rc = check_usr_is_ro();
@@ -807,15 +905,15 @@ static void __attribute__((noreturn)) run_m3_child(void) {
             g_res.step_failed = 15;
             goto cleanup_and_finish;
         }
-        /* Step 18: Commit disabled state before switching the executable. */
-        guard_dirs_touched = 1;
+        /* Step 18: Persist the inactive state before switching the executable. */
         rc = ensure_guard_dirs();
+        guard_dirs_touched = (rc == 0 || !previous_size);
         if (rc < 0) {
             g_res.status_rc = (int32_t)rc;
             g_res.step_failed = 18;
             goto cleanup_and_finish;
         }
-        rc = write_state_verified_atomic(g_req.state_payload);
+        rc = write_state_verified_atomic(g_req.state_payload, v2 ? sizeof(AspectGuardState) : sizeof(GuardState));
         if (rc < 0) {
             g_res.status_rc = (int32_t)rc;
             g_res.step_failed = 18;
@@ -922,7 +1020,7 @@ static void __attribute__((noreturn)) run_m3_child(void) {
             g_res.step_failed = 20;
             goto cleanup_and_finish;
         }
-        rc = verify_guard_is_inactive();
+        rc = verify_guard_is_inactive(NULL);
         if (rc < 0) {
             g_res.status_rc = (int32_t)rc;
             g_res.step_failed = 20;
@@ -1020,7 +1118,7 @@ static void __attribute__((noreturn)) run_m3_child(void) {
         (void)sys_unlinkat(AT_FDCWD, M3_PATH_DRILL, 0);
 
         /* Step 24: Write armed GuardState to /setting/a7c2_guard/state */
-        rc = write_state_verified_atomic(g_req.state_payload);
+        rc = write_state_verified_atomic(g_req.state_payload, sizeof(GuardState));
         if (rc < 0) {
             g_res.status_rc = (int32_t)rc;
             g_res.step_failed = 24;
@@ -1045,15 +1143,33 @@ static void __attribute__((noreturn)) run_m3_child(void) {
 
     if (g_req.op == M3_OP_UNINSTALL_GUARD) {
         /* Step 26: Refuse uninstall unless GuardState is absent or cleanly inactive
-         * (boot_pending == 0 && mode in {DISABLED, ROLLED_BACK}); also verify bootin.real.elf */
-        rc = verify_guard_is_inactive();
-        if (rc < 0) {
-            g_res.status_rc = (int32_t)rc;
+         * (boot_pending == 0 && mode in {DISABLED, ROLLED_BACK}); also verify bootin.real.elf
+         * and (in v2) cryptographically authenticate the installed /usr/bin/bootin.elf. */
+        if (is_zero_sha256(g_req.expected_stock_bootin_sha256)) {
+            g_res.status_rc = -EILSEQ;
             g_res.step_failed = 26;
             goto cleanup_and_finish;
         }
-        if (is_zero_sha256(g_req.expected_stock_bootin_sha256)) {
-            g_res.status_rc = -EILSEQ;
+        if (v2) {
+            if (is_zero_sha256(g_req.expected_shim_sha256)) {
+                g_res.status_rc = -EILSEQ;
+                g_res.step_failed = 26;
+                goto cleanup_and_finish;
+            }
+            uint32_t cur_b_sz = 0;
+            uint8_t cur_b_sha[32];
+            rc = hash_file_sha256(M3_PATH_BOOTIN, &cur_b_sz, cur_b_sha);
+            if (rc < 0 || cur_b_sz == 0 || cur_b_sz > 32768u ||
+                (!mem_eq(cur_b_sha, g_req.expected_shim_sha256, 32) &&
+                 !mem_eq(cur_b_sha, g_req.expected_stock_bootin_sha256, 32))) {
+                g_res.status_rc = (rc < 0) ? (int32_t)rc : -EILSEQ;
+                g_res.step_failed = 26;
+                goto cleanup_and_finish;
+            }
+        }
+        rc = verify_guard_is_inactive(NULL);
+        if (rc < 0) {
+            g_res.status_rc = (int32_t)rc;
             g_res.step_failed = 26;
             goto cleanup_and_finish;
         }
@@ -1251,6 +1367,8 @@ cleanup_and_finish:
             if (stock_rc < 0) {
                 g_res.status_rc = (int32_t)stock_rc;
                 g_res.step_failed = 31;
+            } else if (v2) {
+                install_replaced = 0;
             }
         }
         if ((g_req.flags & M3_REQ_FLAG_WBI_DROP) && !(g_res.flags & M3_RES_FLAG_WBI_DROPPED)) {
@@ -1272,9 +1390,18 @@ cleanup_and_finish:
         }
     }
 
+    /* Never remove the v2 envelope if the executable switch could still be active. */
+    if (v2 && guard_dirs_touched && previous_size && !install_replaced) {
+        rc = write_state_verified_atomic(previous_state, previous_size);
+        if (rc < 0) {
+            g_res.status_rc = (int32_t)rc;
+            g_res.step_failed = 31;
+        }
+    }
+
     /* Clean up any newly created /setting/a7c2_guard artifacts if install rolled back */
     if (g_req.op == M3_OP_INSTALL_GUARD && g_res.status_rc != 0 &&
-        guard_dirs_touched && !guard_state_preexisted) {
+        guard_dirs_touched && !previous_size && (!v2 || !install_replaced)) {
         (void)unlink_if_exists(M3_PATH_GUARD_STATE_TMP);
         (void)unlink_if_exists(M3_PATH_GUARD_STATE);
         (void)sys_unlinkat(AT_FDCWD, M3_PATH_ROLLBACK_DIR, AT_REMOVEDIR);
@@ -1292,7 +1419,7 @@ cleanup_and_finish:
         (void)unlink_if_exists(M3_PATH_ROLLBACK_ARD);
         (void)unlink_if_exists(M3_PATH_GUARD_STATE_TMP);
         if (validate_guard_state_payload(drill_prev_state)) {
-            (void)write_state_verified_atomic(drill_prev_state);
+            (void)write_state_verified_atomic(drill_prev_state, sizeof(GuardState));
         }
         (void)sync_directory(M3_PATH_SETTING_MNT);
         sys_sync();
@@ -1347,6 +1474,7 @@ static void __attribute__((noinline)) m3_after_unlink(int64_t unlink_rc) {
     memset(&g_req, 0, sizeof(g_req));
     g_req_read_len = 0;
     g_req_read_rc = read_file_up_to(M3_PATH_REQ, &g_req, sizeof(g_req), &g_req_read_len);
+    if (g_req.version == M3_ABI_VERSION_V2) g_res.version = M3_ABI_VERSION_V2;
 
     /* Remove stale result files before spawning detached child */
     (void)sys_unlinkat(AT_FDCWD, M3_PATH_RES_TMP, 0);

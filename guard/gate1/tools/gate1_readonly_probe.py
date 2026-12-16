@@ -17,15 +17,18 @@ TOOLS_DIR = Path(__file__).resolve().parent
 GATE1_DIR = TOOLS_DIR.parent
 GUARD_DIR = GATE1_DIR.parent
 PHASE1_ROOT = GUARD_DIR.parent
-SCRIPTS_DIR = PHASE1_ROOT / "scripts"
 
+if str(PHASE1_ROOT) not in sys.path:
+    sys.path.insert(0, str(PHASE1_ROOT))
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from aspect6.config.offline_paths import STRING_UXC_NAMES  # noqa: E402
 from analyze_live_baseline import (  # noqa: E402
     NFLASHA15_PATH,
+    OFFICIAL_CP_PATH,
+    _import_ext2_reader,
     analyze_live_baseline,
-    is_bank5_string_uxc_name,
 )
 from gate1_macos_transport import (  # noqa: E402
     CAMERA_WRITE_ENABLED,
@@ -85,27 +88,32 @@ def _sha256_hex(data: bytes) -> str:
 
 
 def discover_bank5_uxc_paths(
-    nflasha15_path: Path = NFLASHA15_PATH, mount_prefix: str = "/usr"
+    nflasha15_path: Path | None = None,
+    mount_prefix: str = "/usr",
+    *,
+    verify_against_nflasha15: bool = False,
 ) -> list[str]:
-    """Read /share/app/string_*.uxc from nflasha15 via Ext2Reader and filter to 68 bank-5 paths."""
-    scripts_str = str(SCRIPTS_DIR)
-    if scripts_str not in sys.path:
-        sys.path.insert(0, scripts_str)
-    from extract_targets import Ext2Reader
-
-    with Ext2Reader(nflasha15_path) as ext15:
-        walk = ext15.walk()
-        uxc_paths = sorted(
-            p
-            for p, info in walk.items()
-            if info.get("type") == "file"
-            and p.startswith("/share/app/")
-            and is_bank5_string_uxc_name(PurePosixPath(p).name)
-        )
-    if len(uxc_paths) != 68:
-        raise RuntimeError(f"Expected 68 bank-5 UXC paths in nflasha15, found {len(uxc_paths)}")
+    """Use the pinned language bank. An optional image can verify, never supply, names."""
     prefix = mount_prefix.rstrip("/")
-    return [f"{prefix}{p}" if prefix else p for p in uxc_paths]
+    expected = sorted(f"{prefix}/share/app/{name}" for name in STRING_UXC_NAMES)
+    if len(expected) != 68:
+        raise RuntimeError("Expected 68 canonical bank-5 UXC paths")
+    if nflasha15_path is None and not verify_against_nflasha15:
+        return expected
+    image = NFLASHA15_PATH if nflasha15_path is None else Path(nflasha15_path)
+    if not image.exists():
+        return expected
+    Ext2Reader = _import_ext2_reader()
+    from extract_targets import is_bank5_uxc_path
+
+    with Ext2Reader(image) as ext15:
+        actual = sorted(
+            f"{prefix}{path}" for path, info in ext15.walk().items()
+            if info.get("type") == "file" and is_bank5_uxc_path(path)
+        )
+    if actual != expected:
+        raise RuntimeError("nflasha15 does not match the 68 canonical bank-5 UXC paths")
+    return expected
 
 
 def _check_empty_or_new_dir(path: Path, label: str) -> Path:
@@ -116,6 +124,17 @@ def _check_empty_or_new_dir(path: Path, label: str) -> Path:
         if any(resolved.iterdir()):
             raise ValueError(f"{label} 必须不存在或为空目录，以保留历史记录: {resolved}")
     return resolved
+
+
+def _check_official_dir(official_dir: Path | None, primary: Path, second: Path | None) -> None:
+    if official_dir is None:
+        return
+    source = official_dir.resolve()
+    if source.exists() and not source.is_dir():
+        raise ValueError("--official-dir 必须指向目录")
+    for output in (primary, second):
+        if output is not None and (output.is_relative_to(source) or source.is_relative_to(output)):
+            raise ValueError("--official-dir 必须与备份目录互相独立")
 
 
 def validate_live_guardrails(
@@ -158,7 +177,8 @@ def validate_live_guardrails(
 
 def _write_verified(dst: Path, data: bytes) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(data)
+    with dst.open("xb") as output:
+        output.write(data)
     if dst.read_bytes() != data:
         raise RuntimeError(f"本地备份写入读回校验失败: {dst}")
 
@@ -198,8 +218,7 @@ def _render_phase_a_c_summary_md(manifest: dict[str, Any]) -> str:
     ident = manifest["identity"]
     pa = manifest["phase_a_backups"]
     pb = manifest["phase_b_probe"]
-    pc = manifest["phase_c_baseline_diff"]["summary"]
-    caves = manifest["phase_c_baseline_diff"]["cpapp"]["caves"]
+    diff = manifest["phase_c_baseline_diff"]
     lines = [
         "",
         "## Phase A Senser Read-Only Backup Summary",
@@ -217,10 +236,21 @@ def _render_phase_a_c_summary_md(manifest: dict[str, Any]) -> str:
                 f"  - `{cam_path}`: `{info['bytes']}` B, `sha256={info['sha256']}`, "
                 f"`matches_official_201={info.get('matches_official_201')}`"
             )
+    if "preflight" in manifest:
+        result = manifest["preflight"]
+        lines.extend([
+            "", "## Offline preflight",
+            f"{result['classification']} ({result['target_count']}/73 targets, "
+            f"{result['conflict_count']} conflicts). [Details](preflight_report.md)",
+        ])
+    lines.extend(["", "## Phase C Baseline Diff vs Official 2.01"])
+    if diff.get("skipped"):
+        lines.append(f"Skipped (`{diff['reason']}`).")
+        return "\n".join(lines) + "\n"
+    pc = diff["summary"]
+    caves = diff["cpapp"]["caves"]
     lines.extend(
         [
-            "",
-            "## Phase C Baseline Diff vs Official 2.01",
             f"- **cpapp-b.bin matches official**: `{pc['cpapp_matches_official']}` (`diff_ranges={pc['cpapp_diff_range_count']}`, `diff_bytes={pc['cpapp_total_diff_bytes']}`)",
             f"- **Cave 1 (`0xd91..0x20000`)**: `untouched={pc['cave1_untouched']}`, `largest_clean={pc['cave1_largest_clean_bytes']}` B",
             f"- **Cave 2 (`0x1100b7f..0x1140b80`)**: `untouched={pc['cave2_untouched']}`, `largest_clean={pc['cave2_largest_clean_bytes']}` B",
@@ -231,6 +261,29 @@ def _render_phase_a_c_summary_md(manifest: dict[str, Any]) -> str:
         if caves[cname]["overlapping_ranges"]:
             lines.append(f"- **{cname} overlaps**: `{caves[cname]['overlapping_ranges']}`")
     return "\n".join(lines) + "\n"
+
+
+def _preflight_if_complete(orig_dir: Path, official_dir: Path | None) -> dict[str, Any] | None:
+    # bootin.elf is backed up separately from the five binary and 68 language targets.
+    core = ("/cp/cpapp-b.bin", *LARGE_BINARY_TARGETS)
+    targets = [orig_dir / PurePosixPath(path).name for path in core]
+    targets.extend(orig_dir / "uxc" / name for name in STRING_UXC_NAMES)
+    if not all(path.is_file() for path in targets):
+        return None
+
+    from aspect6.tools import preflight_baseline
+
+    report = preflight_baseline.run_preflight(orig_dir, official_dir=official_dir)
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    _write_verified(orig_dir.parent / "preflight_report.json", text.encode("utf-8"))
+    _write_verified(
+        orig_dir.parent / "preflight_report.md", preflight_baseline._markdown(report).encode("utf-8")
+    )
+    return {
+        "classification": report["classification"],
+        "target_count": report["target_count"],
+        "conflict_count": len(report["conflicts"]),
+    }
 
 
 def _rescue_prior_report_temps(session: Any, out_root: Path) -> tuple[int | None, int | None]:
@@ -280,8 +333,9 @@ def run_gate1_session(
     skip_jit_probe: bool = False,
     include_large_binaries: bool = False,
     probe_so_path: Path = DEFAULT_PROBE_SO,
-    nflasha15_path: Path = NFLASHA15_PATH,
+    nflasha15_path: Path | None = None,
     official_cp_path: Path | None = None,
+    official_dir: Path | None = None,
     poll_timeout: float = 45.0,
     poll_interval: float = 0.25,
 ) -> dict[str, Any]:
@@ -298,6 +352,7 @@ def run_gate1_session(
         sec_root == out_root or out_root in sec_root.parents or sec_root in out_root.parents
     ):
         raise ValueError("second_backup_dir must be disjoint from output_dir")
+    _check_official_dir(official_dir, out_root, sec_root)
 
     orig_dir = out_root / "original"
     orig_dir.mkdir(parents=True, exist_ok=True)
@@ -310,7 +365,7 @@ def run_gate1_session(
     backup_saved = session.get_backup_preset(preset=False)
     identity = parse_bk4_identity(backup_preset)
     print(
-        f"[Phase A] 已核验机身 {identity['model']} (serial_sha256={identity['serial_sha256'][:16]}..., version={identity.get('version', '')})",
+        f"[Phase A] 已核验机身 {identity['model']} (version={identity.get('version', '')})",
         flush=True,
     )
 
@@ -361,7 +416,7 @@ def run_gate1_session(
         uxc_hashes[fname] = _write_dual_verified(
             f"uxc/{fname}", blob, orig_dir, sec_root
         )
-    print("[Phase A] 76 份核心基线文件双份写入与校验完成。", flush=True)
+    print("[Phase A] 核心基线和 68 个语言文件已保存并读回校验。", flush=True)
 
     pulled_large: dict[str, dict[str, Any]] = {}
     if include_large_binaries:
@@ -376,7 +431,7 @@ def run_gate1_session(
             info["pulled_in_phase"] = "A"
             pulled_large[cam_path] = info
             print(
-                f"[Phase A] 已双份保存 {bname} ({info['bytes']} B, matches_official_201={matches_off})",
+                f"[Phase A] 已保存并校验 {bname} ({info['bytes']} B, matches_official_201={matches_off})",
                 flush=True,
             )
 
@@ -550,15 +605,21 @@ def run_gate1_session(
                 cleanup_status = {"skipped_unhealthy_session": "true"}
 
     # --- Phase C: Diff analysis & outputs ---
-    print("[Phase C] 执行 cpapp-b.bin 空洞与 68 UXC 槽位差异分析...", flush=True)
-    analyze_kwargs: dict[str, Any] = {
-        "live_cp_path": orig_dir / "cpapp-b.bin",
-        "live_uxc_dir": orig_dir / "uxc",
-        "nflasha15_path": nflasha15_path,
-    }
-    if official_cp_path is not None:
-        analyze_kwargs["official_cp_path"] = official_cp_path
-    baseline_diff = analyze_live_baseline(**analyze_kwargs)
+    preflight = _preflight_if_complete(orig_dir, official_dir)
+    if preflight is not None:
+        print(f"[Phase C] 离线预检结果 {preflight['classification']}，"
+              f"冲突 {preflight['conflict_count']} 项。", flush=True)
+    image = NFLASHA15_PATH if nflasha15_path is None else Path(nflasha15_path)
+    official_cp = OFFICIAL_CP_PATH if official_cp_path is None else Path(official_cp_path)
+    if image.is_file() and official_cp.is_file():
+        print("[Phase C] 执行 cpapp-b.bin 与 68 UXC 差异分析...", flush=True)
+        baseline_diff = analyze_live_baseline(
+            live_cp_path=orig_dir / "cpapp-b.bin", live_uxc_dir=orig_dir / "uxc",
+            nflasha15_path=image, official_cp_path=official_cp,
+        )
+    else:
+        print("[Phase C] 缺少官方提取文件，已跳过差异分析。", flush=True)
+        baseline_diff = {"skipped": True, "reason": "official_extracted_not_present"}
 
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -593,6 +654,8 @@ def run_gate1_session(
         },
         "phase_c_baseline_diff": baseline_diff,
     }
+    if preflight is not None:
+        manifest["preflight"] = preflight
 
     manifest_text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
     _write_verified(out_root / "gate1_manifest.json", manifest_text.encode("utf-8"))
@@ -639,7 +702,7 @@ def run_dry_run(probe_so_path: Path = DEFAULT_PROBE_SO) -> int:
     print("         /setting/{Backup.bin,development.txt,mode/dmode}, cpapp-b.bin, bootin.elf, 68 UXCs")
     print("  [Ph-B] Stage nonce + gate1_probe.so (<= 64 KiB total, requires preload & jbusy absent),")
     print("         verify immediate libJit.so self-unlink, poll report, pull modified/large binaries, clean temps")
-    print("  [Ph-C] Diff live cpapp-b.bin & 68 UXCs vs official 2.01 -> gate1_manifest.json + GATE1_PROBE_REPORT.md")
+    print("  [Ph-C] Check all 73 targets when complete. Compare with official 2.01 when available.")
     return 0
 
 
@@ -651,24 +714,28 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run 100% offline pre-flight checklist (default if no live flag given)",
+        help="Run the offline checklist (default if no live flag given)",
     )
     mode.add_argument(
         "--live",
         action="store_true",
-        help="Connect via macOS USB and run Gate 1 read-only backup + probe",
+        help="Connect via USB and run the Gate 1 backup and probe",
     )
     mode.add_argument(
         "--cleanup-only",
         action="store_true",
-        help="Connect via macOS USB solely to delete leftover Gate 1 temp files in /tmp/jiritsu",
+        help="Connect via USB solely to delete leftover Gate 1 temp files in /tmp/jiritsu",
     )
     ap.add_argument("--confirm-battery-over-50", action="store_true")
     ap.add_argument("--confirm-firmware", type=str, default=None)
     ap.add_argument("--output-dir", type=Path, default=None)
     ap.add_argument("--second-backup-dir", type=Path, default=None)
     ap.add_argument("--skip-jit-probe", action="store_true")
-    ap.add_argument("--include-large-binaries", action="store_true")
+    ap.add_argument(
+        "--include-large-binaries", "--full-73", action="store_true",
+        help="Include the four large binaries for all 73 preflight targets plus bootin.elf",
+    )
+    ap.add_argument("--official-dir", type=Path, help="Official 2.01 targets for offline preflight")
     ap.add_argument("--poll-timeout", type=float, default=45.0)
     ap.add_argument("--probe-so", type=Path, default=DEFAULT_PROBE_SO)
     return ap
@@ -686,6 +753,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_jit_probe=args.skip_jit_probe,
             probe_so_path=args.probe_so,
         )
+        _check_official_dir(args.official_dir, out_dir, second_dir)
         with Gate1ReadOnlySession() as session:
             manifest = run_gate1_session(
                 session,
@@ -693,13 +761,12 @@ def main(argv: list[str] | None = None) -> int:
                 second_backup_dir=second_dir,
                 skip_jit_probe=args.skip_jit_probe,
                 include_large_binaries=args.include_large_binaries,
+                official_dir=args.official_dir,
                 probe_so_path=args.probe_so,
                 poll_timeout=args.poll_timeout,
             )
-        print(
-            f"[OK] Gate 1 complete: serial_sha256={manifest['identity']['serial_sha256']}, "
-            f"manifest={out_dir / 'gate1_manifest.json'}"
-        )
+        status = manifest.get("preflight", {}).get("classification", "not run")
+        print(f"Gate 1 backup saved to {out_dir / 'gate1_manifest.json'} (preflight {status})")
         return 0
 
     if args.cleanup_only:

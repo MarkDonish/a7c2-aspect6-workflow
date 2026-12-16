@@ -39,7 +39,15 @@ def file_identity(src: BinaryIO) -> tuple[int, int, int, int, int]:
 
 
 def open_regular(path: Path) -> BinaryIO:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
+        raise ValueError(f"Input must be a regular file: {path}")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f"Input must be a regular file: {path}")

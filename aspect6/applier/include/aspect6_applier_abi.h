@@ -8,13 +8,16 @@
 
 #define A6_AFD_MAGIC                    "A7AFD001"
 #define A6_REQ_MAGIC                    "A7A6Q001"
+#define A6_REQ_V2_MAGIC                 "A7A6Q002"
 #define A6_RES_MAGIC                    "A7A6R001"
 #define A6_ABI_VERSION                  1u
+#define A6_ABI_VERSION_V2               2u
 #define A6_NONCE_SIZE                   16u
 #define A6_MAX_FILES                    128u
 #define A6_AFD_MAX_BYTES                (512u * 1024u)
 #define A6_ARD_MAX_BYTES                (512u * 1024u)
 #define A6_REQ_SIZE                     240u
+#define A6_REQ_V2_SIZE                  244u
 #define A6_RES_SIZE                     228u
 
 /* /tmp/jiritsu staging allowlist paths */
@@ -85,6 +88,18 @@ static inline int a6_state_allows_request(const GuardState *state, uint32_t op, 
                     !(state->flags & GUARD_FLAG_PENDING_FORWARD) && (flags & A6_REQ_FLAG_ALLOW_ALREADY_APPLIED));
 }
 
+/* Called only after the existing v2 envelope and generation have been checked. */
+static inline int a6_v2_state_allows_request(const AspectGuardState *state, uint32_t op, uint32_t flags) {
+    if (op == A6_OP_STAGE_ROLLBACK) {
+        return state && (state->phase == TX_COMMITTED || state->phase == TX_ROLLED_BACK ||
+                         state->phase == TX_READY || state->phase == TX_TRIAL ||
+                         state->phase == TX_RECOVERING || state->phase == TX_HOLD);
+    }
+    if (op != A6_OP_PRECHECK && op != A6_OP_STAGE_EARLY_BOOT) return 0;
+    return !state || state->phase == TX_ROLLED_BACK ||
+           (state->phase == TX_COMMITTED && (flags & A6_REQ_FLAG_ALLOW_ALREADY_APPLIED));
+}
+
 enum A6ResultFlags {
     A6_RES_FLAG_PRELOAD_ABSENT        = 1u << 0,
     A6_RES_FLAG_JBUSY_ABSENT          = 1u << 1,
@@ -145,6 +160,23 @@ typedef struct __attribute__((packed)) A6WorkerRequest {
     uint32_t crc32;
 } A6WorkerRequest;
 
+/* 244 bytes, packed little-endian: <8sIII16s32s32s68sI32sI32sI */
+typedef struct __attribute__((packed)) A6WorkerRequestV2 {
+    uint8_t  magic[8];
+    uint32_t version;
+    uint32_t op;
+    uint32_t flags;
+    uint8_t  nonce[16];
+    uint8_t  expected_stock_bootin_sha256[32];
+    uint8_t  expected_shim_sha256[32];
+    uint8_t  armed_state_payload[68];
+    uint32_t ard_size;
+    uint8_t  ard_sha256[32];
+    uint32_t afd_size;
+    uint8_t  afd_sha256[32];
+    uint32_t crc32;
+} A6WorkerRequestV2;
+
 /* 228 bytes, packed little-endian: <8sIIiiiqiiII16sQQIIIIiii32s32s32s8s8sI */
 typedef struct __attribute__((packed)) A6WorkerResult {
     uint8_t  magic[8];
@@ -181,6 +213,8 @@ _Static_assert(sizeof(AfdFileHeader) == 88, "AfdFileHeader must be 88 bytes");
 _Static_assert(sizeof(AfdChunkHeader) == 16, "AfdChunkHeader must be 16 bytes");
 _Static_assert(sizeof(A6WorkerRequest) == 240, "A6WorkerRequest must be 240 bytes");
 _Static_assert(offsetof(A6WorkerRequest, crc32) == 236, "A6WorkerRequest crc32 offset must be 236");
+_Static_assert(sizeof(A6WorkerRequestV2) == 244, "A6WorkerRequestV2 must be 244 bytes");
+_Static_assert(offsetof(A6WorkerRequestV2, crc32) == 240, "A6WorkerRequestV2 crc32 offset must be 240");
 _Static_assert(sizeof(A6WorkerResult) == 228, "A6WorkerResult must be 228 bytes");
 _Static_assert(offsetof(A6WorkerResult, crc32) == 224, "A6WorkerResult crc32 offset must be 224");
 

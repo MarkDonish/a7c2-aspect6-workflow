@@ -2,7 +2,7 @@
 
 > 为 **Sony α7C II（ILCE-7CM2，固件 `2.01`）** 静态照片系统原生扩展 **`17:6`、`65:24`、`5:4`、`7:6`、`21:9`、`2.35:1`** 六档自定义纵横比——贯通取景遮罩、机内菜单、68 国语言、18 枚 UI 图标、CP 16×8 居中裁切、EXIF 与回放，并配套 **Gate 1 只读备份探针**、**多基线冲突预检与通用构建器**、**M3/v2 早启防变砖守卫（Boot-Guard）** 及 **`< 1 MiB` 逆向差分一键回滚引擎**。
 
-**[防变砖安全红线](SAFETY.md)** · **[独立注入与无损移除工作流](docs/WORKFLOW_INDEPENDENT.md)** · **[跨机身适配路线](docs/ADAPTATION.md)** · **[电脑端离线工作台](workbench/README.md)** · **[MIT 许可](LICENSE)**
+**[防变砖安全红线](SAFETY.md)** · **[macOS 使用指南](launchers/macos/README-macOS.md)** · **[Windows 使用指南](launchers/windows/README-Windows.md)** · **[独立注入工作流](docs/WORKFLOW_INDEPENDENT.md)** · **[跨机身适配路线](docs/ADAPTATION.md)** · **[电脑端工作台](workbench/README.md)** · **[MIT 许可](LICENSE)**
 
 ---
 
@@ -16,7 +16,8 @@
 | **纯原厂 `2.01`** (`stock_201`) | 无任何第三方滤镜/改动的纯原厂机身 | **离线 73/73 + Sony 真核 QEMU 通过**（尚未纯原厂实体机刷写） | 零第三方依赖，AP 45/45 Hook、CP 14/14 Hook + 3 处代码洞全净空，68 国语言与 3,511 图标零冲突 |
 | **开发机 `2.01`** (`dev_custom_looks_201`) | 含既有 6 组自定义创意外观的开发机基线 | **离线 73/73 + Sony 真核 QEMU 通过** | 100% 向后兼容，逐字节保留全部 6 组既有创意外观 |
 | **其他第三方 `2.01`** (`custom_201`) | 已刷第三方功能（滤镜/快门音等）的 `2.01` 机身 | **只读冲突预检 + 离线合并通过**（尚未跨机实测） | 需同时提供官方 `2.01` 对照；任一 Hook/代码洞/槽位重叠即退出码 `2` 阻断，无冲突时双方向逐字节保留原改动 |
-| **M3/v2 防变砖底座** (`guard/`) | 零依赖 AArch64 早启守卫 `aspect_tx_shim.elf` + ARD1 v2 逆向差分 | **Sony `4.9.337-scel+` 真核 QEMU 多重启通过** | `25,584 B`、0 SIMD、0 ARMv8.1+；最坏逻辑写入 `496,366 B`（`< 1 MiB`）；支持超时自动回滚、P0-06 损坏状态强制恢复与 P0-05 重试耗尽锁死软件 Fastboot |
+| **M3/v2 防变砖底座与 Gate 2/3** (`guard/` · `aspect6/applier/`) | 零依赖 AArch64 v2 守卫 `aspect_tx_shim.elf` + v2 双向 C 载荷 (`m3_guard_worker.so` / `aspect6_apply_worker.so`) | **Sony `4.9.337-scel+` 真核 QEMU 纯原厂 10 步全生命周期通过** | `aspect_tx_shim.elf` `25,584 B`（0 SIMD）；Gate 2/3 C 载荷强校验 32 B 代次与包体指纹、用户态零 Pre-Linux 写盘，最坏逻辑写 `< 1 MiB` |
+| **macOS & Windows 跨平台入口** (`aspect6/tools/a7c2_workflow.py` · `launchers/`) | 统一 CLI + macOS (`.command`/`.sh`) 与 Windows (`.bat`/`.ps1`) 启动套件 + 跨平台 USB/MSC 传输层 | **macOS 实测 + Windows 模拟与静态校验通过**（原生 Windows 联机尚未实机测） | Gate 1 `--full-73` 已摆脱 `nflasha15` 强依赖并自动跑预检；Windows 优先走系统 `USBSTOR` 访问 `054C:0E8A`，仅 `054C:0336` 需 Zadig |
 | **电脑端工作台** (`workbench/`) | 浏览器 JPEG 构图预览/裁切、官方 630×420 自定义网格线、普通文件双份备份 | **JS + Python 合成单测全通过** | 纯本机运行，不连接相机，适合无风险体验构图与验收实拍原片 |
 
 > [!CAUTION]
@@ -41,32 +42,47 @@
 
 ---
 
-## 二、 通用多基线离线工作流（两步完成预检与总装）
+## 二、 通用跨平台工作流（macOS & Windows 开箱入口）
 
-从本人相机以只读方式采集完整 73 份基线文件（存放于 `.gitignore` 忽略的私有目录，如 `backups/<my_camera>/original`）后，直接调用两个统一入口完成全离线构建与双向闭环核验：
+仓库提供统一的跨平台入口 **`aspect6/tools/a7c2_workflow.py`** 以及 **macOS** / **Windows** 专用启动套件：
+
+- **macOS 用户**：安装依赖 `./launchers/macos/install-deps-macos.sh`，双击 [a7c2-workflow.command](launchers/macos/a7c2-workflow.command) 或运行 `./launchers/macos/a7c2-workflow.sh`（详见 [macOS 使用指南](launchers/macos/README-macOS.md)）。
+- **Windows 10/11 用户**：在 PowerShell 运行 `.\launchers\windows\install-deps-windows.ps1`，双击 [a7c2-workflow.bat](launchers/windows/a7c2-workflow.bat) 或运行 `.\launchers\windows\a7c2-workflow.ps1`（详见 [Windows 使用指南](launchers/windows/README-Windows.md)）。
+
+从本人相机以只读方式采集完整 73 份基线文件（存放于 `.gitignore` 忽略的私有目录，如 `backups/<my_camera>/original`）后，按以下步骤完成全链路离线构建与 v2 守卫/写入器预检：
 
 ```bash
-# 1) 只读冲突与基线预检（不改动任何输入；检测到 Hook/代码洞/资源槽位冲突时返回退出码 2）
-python3 aspect6/tools/preflight_baseline.py \
+# 0) 跨平台离线环境体检（零 USB 枚举，自动输出 macOS / Windows 驱动提示）
+python3 aspect6/tools/a7c2_workflow.py doctor
+
+# 1) Gate 1 全 73 文件只读备份预检（默认 --dry-run；已摆脱 nflasha15 强依赖，备份完成自动跑冲突预检）
+python3 aspect6/tools/a7c2_workflow.py backup --dry-run --full-73
+
+# 2) 只读冲突与基线预检（不改动任何输入；检测到 Hook/代码洞/资源槽位冲突时返回退出码 2）
+python3 aspect6/tools/a7c2_workflow.py preflight \
   --baseline-dir <owner_backup_dir> \
   --official-dir <official_201_dir> \
   --json-out out/preflight_report.json \
   --md-out out/preflight_report.md
 
-# 2) 一键离线构建与双向核验（自动分流 stock_201 / dev_custom_looks_201 / custom_201）
+# 3) 一键离线构建与双向核验（自动分流 stock_201 / dev_custom_looks_201 / custom_201）
 #    纯原厂 2.01 可省略 --official-dir；含第三方改动的 custom_201 必须传入 --official-dir
-python3 aspect6/tools/build_universal.py \
+python3 aspect6/tools/a7c2_workflow.py build \
   --baseline-dir <owner_backup_dir> \
   --out-dir out/universal_build \
   --profile auto \
   [--official-dir <official_201_dir>]
+
+# 4) Gate 2 (v2 守卫) 与 Gate 3 (v2 写入器) 离线预检（默认全写锁 False，零 USB 连接）
+python3 aspect6/tools/a7c2_workflow.py guard --dry-run --universal-dir out/universal_build
+python3 aspect6/tools/a7c2_workflow.py apply --dry-run --universal-dir out/universal_build --baseline-dir <owner_backup_dir>
 ```
 
 **`build_universal.py` 自动执行完整流水线：**
 1. 调用 `preflight_baseline.py` 校验 73 份目标完整性与冲突，遇 `conflict_blocked` 立即终止且零产出；
 2. 参数化驱动 `resources`、`ap`、`cp`、`avcam`、`mpr` 五层构建；
 3. 组装 73 端点 v2 事务前向包（ARD1/AFD1）与逆向回滚包（ARD1），核验主机前向 `73/73` + 回滚 `73/73` SHA-256 全一致与 `< 1 MiB` 逻辑写预算；
-4. 编译并与当前 `tx_generation` 强绑定的零 SIMD AArch64 `aspect_tx_shim.elf`。
+4. 编译并与当前 `tx_generation` 强绑定的零 SIMD AArch64 `aspect_tx_shim.elf`，供 Gate 2/3 v2 载荷加密校验。
 
 <details>
 <summary>查看纯原厂 <code>stock_201</code> 已验证离线指纹与分步构建命令</summary>
@@ -103,21 +119,24 @@ python3 guard/tools/build_aspect_tx_shim.py
 │   └── ADAPTATION.md             # 跨机身 Profile 适配现状与多机验证路线
 ├── aspect6/                      # 五层固件源码、通用预检与总装套件
 │   ├── config/                   # aspect6_spec.json 规格真源 + offline_paths.py 护栏
-│   ├── tools/                    # 统一入口：preflight_baseline.py 只读预检 + build_universal.py 一键总装
+│   ├── tools/                    # 统一入口：a7c2_workflow.py + preflight_baseline.py + build_universal.py
 │   ├── ap/                       # appFw.so：45 个 AArch64 Hook（菜单/状态/遮罩/自动回看/相册）
 │   ├── cp/                       # cpapp-b.bin：14 个 Thumb-2 Hook + ARM MMU 包装（16×8 裁切/JPEG/HEIF/缩略图）
 │   ├── avcam/                    # av-cam.bin：缩略图比例与传感器帧尺寸重同步
 │   ├── mpr/                      # libmpr.so：EXIF SOF0 修正 + 18 组回放布局识别
 │   ├── resources/                # 零偏移 donor 迁移：18 枚 RGBA4444 LZ4K 图标 + 68 国语言扩槽
 │   ├── integration/              # 73 文件总装、v2 差分打包与 Sony 4.9.337-scel+ QEMU 多重启套件
-│   └── applier/                  # Gate 3 机内 JIT 差分写入器（_init 自毁 + clone 脱钩）与宿主机编排
-├── guard/                        # M3 & v2 防变砖早启守卫（Boot-Guard）与只读备份探针
+│   └── applier/                  # Gate 3 v1/v2 机内 JIT 载荷（_init 自毁 + 32 B 指纹绑定）与通用宿主机编排
+├── guard/                        # M3 & v2 防变砖早启守卫（Boot-Guard）与跨平台只读备份探针
 │   ├── src/ & include/           # 零依赖 AArch64 v2 事务守卫 aspect_tx.c + v1 兼容 bootin_shim.c
-│   ├── tools/                    # ARD1 差分引擎、aspect_transaction.py 账本工具、QEMU 驱动
+│   ├── tools/                    # 跨平台 ARD1 差分引擎、aspect_transaction.py 账本工具、QEMU 驱动
 │   ├── tests/                    # ARD1、ARM64 沙箱、73 端点故障注入与 Sony QEMU 验证
-│   ├── gate1/                    # Gate 1 实机只读全量备份探针
-│   └── m3/                       # Gate 2 / M3 安装器、64 B 自救演练与对称卸载编排
-├── scripts/                      # Sony 官方升级包解包与只读启动时序审计脚本
+│   ├── gate1/                    # Gate 1 跨平台 (macOS/Windows) USB/MSC 传输层与全 73 文件只读备份探针
+│   └── m3/                       # Gate 2 v1/v2 守卫安装器、卸载校验与宿主机编排
+├── launchers/                    # 开箱启动与依赖安装套件
+│   ├── macos/                    # a7c2-workflow.command / .sh + install-deps-macos.sh + README-macOS.md
+│   └── windows/                  # a7c2-workflow.bat / .ps1 + install-deps-windows.ps1 + README-Windows.md
+├── scripts/                      # Sony 官方升级包跨平台解包与只读启动时序审计脚本
 └── workbench/                    # 电脑端辅助工具（JPEG 构图预览/裁切、官方自定义网格线、双份文件备份）
 ```
 

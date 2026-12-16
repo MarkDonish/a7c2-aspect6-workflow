@@ -5,10 +5,13 @@
 #include <stdint.h>
 
 #define M3_REQ_MAGIC                    "A7M3Q001"
+#define M3_REQ_V2_MAGIC                 "A7M3Q002"
 #define M3_RES_MAGIC                    "A7M3R001"
 #define M3_ABI_VERSION                  1u
+#define M3_ABI_VERSION_V2               2u
 #define M3_NONCE_SIZE                   16u
 #define M3_REQ_SIZE                     276u
+#define M3_REQ_V2_SIZE                  280u
 #define M3_RES_SIZE                     204u
 
 /* /tmp/jiritsu staging allowlist paths */
@@ -89,6 +92,25 @@ typedef struct __attribute__((packed)) M3WorkerRequest {
     uint32_t crc32;
 } M3WorkerRequest;
 
+/* 280 bytes, packed little-endian: <8sIII16s32s32s68sI32sI32sI32sI */
+typedef struct __attribute__((packed)) M3WorkerRequestV2 {
+    uint8_t  magic[8];
+    uint32_t version;
+    uint32_t op;
+    uint32_t flags;
+    uint8_t  nonce[16];
+    uint8_t  expected_stock_bootin_sha256[32];
+    uint8_t  expected_shim_sha256[32];
+    uint8_t  state_payload[68];
+    uint32_t ard_size;
+    uint8_t  ard_sha256[32];
+    uint32_t drill_orig_size;
+    uint8_t  drill_orig_sha256[32];
+    uint32_t drill_mut_size;
+    uint8_t  drill_mut_sha256[32];
+    uint32_t crc32;
+} M3WorkerRequestV2;
+
 /* 204 bytes, packed little-endian: <8sIIiiqiiII16sQQII32s32s32s8s8sI */
 typedef struct __attribute__((packed)) M3WorkerResult {
     uint8_t  magic[8];
@@ -116,6 +138,8 @@ typedef struct __attribute__((packed)) M3WorkerResult {
 
 _Static_assert(sizeof(M3WorkerRequest) == 276, "M3WorkerRequest must be 276 bytes");
 _Static_assert(offsetof(M3WorkerRequest, crc32) == 272, "M3WorkerRequest crc32 offset must be 272");
+_Static_assert(sizeof(M3WorkerRequestV2) == 280, "M3WorkerRequestV2 must be 280 bytes");
+_Static_assert(offsetof(M3WorkerRequestV2, crc32) == 276, "M3WorkerRequestV2 crc32 offset must be 276");
 _Static_assert(sizeof(M3WorkerResult) == 204, "M3WorkerResult must be 204 bytes");
 _Static_assert(offsetof(M3WorkerResult, crc32) == 200, "M3WorkerResult crc32 offset must be 200");
 

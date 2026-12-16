@@ -37,6 +37,7 @@ for _p in (TOOLS_DIR, GUARD_DIR / "tools", GUARD_DIR / "gate1/tools", PHASE1_ROO
 
 from offline_paths import load_spec, validate_language_table
 import ard_tool as at  # noqa: E402
+import aspect_transaction as tx  # noqa: E402
 from analyze_live_baseline import is_bank5_string_uxc_name, parse_uxc_string_table  # noqa: E402
 import m3_codec as mc  # noqa: E402
 from m3_codec import (  # noqa: E402
@@ -60,11 +61,8 @@ from m3_codec import (  # noqa: E402
     unpack_m3_request,
 )
 
-# Owner-supplied camera serial SHA-256 (set via A7C2_PINNED_SERIAL_SHA256 after Gate 1 read-only probe)
-PINNED_SERIAL_SHA256 = os.environ.get(
-    "A7C2_PINNED_SERIAL_SHA256",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-)
+# Pinned verified constants from Gate 1 (2026-11-23 Real Camera Capture)
+PINNED_SERIAL_SHA256 = os.environ.get("A7C2_PINNED_SERIAL_SHA256", "0" * 64)
 STOCK_BOOTIN_SIZE = 23960
 STOCK_BOOTIN_SHA256 = "dab3ce4b6c28a6c9ffd9f0b893dce1d08f3ee7302a09df87e518409e728be2f2"
 
@@ -133,6 +131,7 @@ VERIFIED_CLEAN_CP_CAVES: dict[str, dict[str, int]] = {
 }
 
 MAX_M3_STAGE_BUDGET_BYTES = 40960  # 40 KiB << 1 MiB hardware redline
+MAX_M3_V2_STAGE_BUDGET_BYTES = 65536
 HARDWARE_FLASH_WRITE_REDLINE_BYTES = 1024 * 1024
 
 DRILL_TARGET_CAMERA_PATH = "/setting/a7c2_guard/drill_target.bin"
@@ -234,9 +233,7 @@ def verify_gate1_full_baseline(
         raise ValueError("Unrecognized firmware version for this historical ILCE-7CM2 backup profile")
     serial_sha = ident.get("serial_sha256")
     if serial_sha != PINNED_SERIAL_SHA256:
-        raise ValueError(
-            f"Serial SHA-256 mismatch: got {serial_sha!r}, expected {PINNED_SERIAL_SHA256!r}"
-        )
+        raise ValueError("Serial SHA-256 mismatch with the configured Gate 1 pin")
     if ident.get("model") != "ILCE-7CM2":
         raise ValueError(f"Unexpected camera model in manifest: {ident.get('model')!r}")
 
@@ -709,8 +706,9 @@ def _session_stage_m3_file(
     name: str,
     data: bytes,
     staged_tracker: dict[str, int],
+    max_stage_budget_bytes: int = MAX_M3_STAGE_BUDGET_BYTES,
 ) -> None:
-    """Stage an allowlisted M3 temporary file in /tmp/jiritsu/, enforce budget <= 40,960 B, and verify readback."""
+    """Enforce the ABI-specific budget and verify each staged M3 input."""
     if name not in M3_TEMP_ALLOWLIST:
         raise ValueError(f"Filename not in M3_TEMP_ALLOWLIST: {name!r}")
     payload = bytes(data)
@@ -718,9 +716,9 @@ def _session_stage_m3_file(
         raise ValueError(f"Refusing to stage empty M3 temp file: {name!r}")
 
     new_total = staged_tracker["total"] + len(payload)
-    if new_total > MAX_M3_STAGE_BUDGET_BYTES:
+    if new_total > max_stage_budget_bytes:
         raise RuntimeError(
-            f"M3 staging budget exceeded: {new_total} B > {MAX_M3_STAGE_BUDGET_BYTES} B"
+            f"M3 staging budget exceeded: {new_total} B > {max_stage_budget_bytes} B"
         )
 
     if session.read_path("/etc/ld.so.preload", missing=True) is not None:
@@ -735,7 +733,9 @@ def _session_stage_m3_file(
     staged_tracker["total"] = new_total
     staged_tracker[name] = len(payload)
 
-    if hasattr(session, "stage_m3_temp"):
+    if max_stage_budget_bytes == MAX_M3_V2_STAGE_BUDGET_BYTES:
+        session.stage_m3_temp(name, payload, max_stage_budget_bytes=max_stage_budget_bytes)
+    elif hasattr(session, "stage_m3_temp"):
         session.stage_m3_temp(name, payload)
     elif hasattr(session, "_select_jiritsu") and hasattr(session, "_jiritsu"):
         if hasattr(session, "staged_bytes_total"):
@@ -794,6 +794,8 @@ def run_m3_session_op(
     bootin_shim_path: Path = BOOTIN_SHIM_PATH,
     worker_so_bytes: bytes | None = None,
     bootin_shim_bytes: bytes | None = None,
+    tx_generation: str | None = None,
+    expected_shim_sha256: str | None = None,
     nonce: bytes | str | None = None,
     flags: int = M3_REQ_FLAG_WBI_DROP,
     poll_timeout: float = 30.0,
@@ -808,6 +810,15 @@ def run_m3_session_op(
     if not math.isfinite(poll_timeout) or poll_timeout <= 0:
         raise ValueError(f"poll_timeout must be > 0, got {poll_timeout}")
 
+    v2 = tx_generation is not None
+    budget = MAX_M3_V2_STAGE_BUDGET_BYTES if v2 else MAX_M3_STAGE_BUDGET_BYTES
+    if v2:
+        if getattr(session, "_live_usb", False):
+            raise RuntimeError("Universal Gate 2 is offline only")
+        if op == M3_OP_ARM_HARMLESS_DRILL:
+            raise ValueError("v2 aspect_tx_shim does not use v1 64B drill")
+        if len(tx_generation) != 64 or bytes.fromhex(tx_generation).hex() != tx_generation:
+            raise ValueError("Invalid transaction generation")
     if worker_so_bytes is None:
         w_path = Path(worker_so_path)
         if not w_path.is_file():
@@ -821,7 +832,11 @@ def run_m3_session_op(
         bootin_shim_bytes = s_path.read_bytes()
 
     shim_sha = _sha256_bytes(bootin_shim_bytes)
-    if len(bootin_shim_bytes) != EXPECTED_BOOTIN_SHIM_SIZE or shim_sha != EXPECTED_BOOTIN_SHIM_SHA256:
+    if v2:
+        if (not 0 < len(bootin_shim_bytes) <= 32768 or shim_sha != expected_shim_sha256
+                or shim_sha == EXPECTED_BOOTIN_SHIM_SHA256):
+            raise ValueError("aspect_tx_shim.elf digest/size mismatch")
+    elif len(bootin_shim_bytes) != EXPECTED_BOOTIN_SHIM_SIZE or shim_sha != EXPECTED_BOOTIN_SHIM_SHA256:
         raise ValueError(
             f"bootin_shim.elf digest/size mismatch: ({len(bootin_shim_bytes)}, {shim_sha}) "
             f"!= ({EXPECTED_BOOTIN_SHIM_SIZE}, {EXPECTED_BOOTIN_SHIM_SHA256})"
@@ -835,7 +850,7 @@ def run_m3_session_op(
     if len(nonce_bytes) != 16:
         raise ValueError(f"M3 nonce must be 16 bytes, got {len(nonce_bytes)}")
 
-    drill_bundle = build_harmless_drill_bundle()
+    drill_bundle = None if v2 else build_harmless_drill_bundle()
     staged_tracker: dict[str, int] = {"total": 0}
     cleanup_status: dict[str, str] = {}
 
@@ -852,7 +867,11 @@ def run_m3_session_op(
     out_dict: dict[str, Any] | None = None
     primary_err: BaseException | None = None
     try:
-        state_payload = drill_bundle["disabled_state_bytes"]
+        if v2:
+            state_payload = (tx.state_bytes(tx_generation, tx.ROLLED_BACK)
+                             if op == M3_OP_INSTALL_GUARD else bytes(tx.STATE.size))
+        else:
+            state_payload = drill_bundle["disabled_state_bytes"]
         ard_size = 0
         ard_sha = b"\x00" * 32
         d_orig_size = 0
@@ -861,8 +880,7 @@ def run_m3_session_op(
         d_mut_sha = b"\x00" * 32
 
         if op == M3_OP_INSTALL_GUARD:
-            _session_stage_m3_file(session, "a7c2_m3.shim", bootin_shim_bytes, staged_tracker)
-            state_payload = drill_bundle["disabled_state_bytes"]
+            _session_stage_m3_file(session, "a7c2_m3.shim", bootin_shim_bytes, staged_tracker, budget)
         elif op == M3_OP_ARM_HARMLESS_DRILL:
             _session_stage_m3_file(
                 session, "a7c2_m3.ard", drill_bundle["ard_bytes"], staged_tracker
@@ -878,12 +896,13 @@ def run_m3_session_op(
             d_mut_size = drill_bundle["drill_mut_size"]
             d_mut_sha = drill_bundle["drill_mut_sha256"]
 
-        req_bytes = pack_m3_request(
+        pack = mc.pack_m3_request_v2 if v2 else pack_m3_request
+        req_bytes = pack(
             op=op,
             flags=flags,
             nonce=nonce_bytes,
             expected_stock_bootin_sha256=STOCK_BOOTIN_SHA256,
-            expected_shim_sha256=EXPECTED_BOOTIN_SHIM_SHA256,
+            expected_shim_sha256=shim_sha,
             state_payload=state_payload,
             ard_size=ard_size,
             ard_sha256=ard_sha,
@@ -895,14 +914,14 @@ def run_m3_session_op(
 
         # Pre-check total budget INCLUDING req_bytes and worker_so_bytes before staging req/libJit.so
         projected_total = staged_tracker["total"] + len(req_bytes) + len(worker_so_bytes)
-        if projected_total > MAX_M3_STAGE_BUDGET_BYTES:
+        if projected_total > budget:
             raise RuntimeError(
                 f"M3 op {M3_OP_NAMES[op]} projected staging budget exceeded: "
-                f"{projected_total} B > {MAX_M3_STAGE_BUDGET_BYTES} B"
+                f"{projected_total} B > {budget} B"
             )
 
-        _session_stage_m3_file(session, "a7c2_m3.req", req_bytes, staged_tracker)
-        _session_stage_m3_file(session, "libJit.so", worker_so_bytes, staged_tracker)
+        _session_stage_m3_file(session, "a7c2_m3.req", req_bytes, staged_tracker, budget)
+        _session_stage_m3_file(session, "libJit.so", worker_so_bytes, staged_tracker, budget)
 
         # Verify immediate self-unlink of /tmp/jiritsu/libJit.so
         if session.read_path("/tmp/jiritsu/libJit.so", missing=True) is not None:
@@ -922,6 +941,8 @@ def run_m3_session_op(
 
         try:
             parsed = parse_m3_result(raw_res, expected_nonce=nonce_bytes)
+            if parsed["version"] != (mc.M3_ABI_VERSION_V2 if v2 else mc.M3_ABI_VERSION):
+                raise RuntimeError("M3 result ABI mismatch")
             if parsed["op"] != op:
                 raise RuntimeError(f"M3 result op mismatch: got {parsed['op']}, expected {op}")
         except BaseException as parse_exc:
@@ -933,7 +954,7 @@ def run_m3_session_op(
             "op_name": M3_OP_NAMES[op],
             "staged_bytes_total": staged_tracker["total"],
             "staged_files": {k: v for k, v in staged_tracker.items() if k != "total"},
-            "max_stage_budget_bytes": MAX_M3_STAGE_BUDGET_BYTES,
+            "max_stage_budget_bytes": budget,
             "result": parsed,
             "raw_result_bytes": raw_res,
             "markdown_report": render_m3_result_markdown(parsed),

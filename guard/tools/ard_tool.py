@@ -53,8 +53,22 @@ PRE_LINUX_REBOOT_TARGETS = frozenset({"/cp/cpapp-b.bin", "/system/av-cam.bin"})
 ARD_MAX_BYTES = 4 * 1024 * 1024
 BMF_MAX_BYTES = 1024 * 1024
 _MAX_FILE_SIZE = (1 << 63) - 1
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-_REGULAR_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_POSIX_DIR_FD_SUPPORTED = (
+    os.name != "nt"
+    and hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_NONBLOCK")
+)
+_DIR_FLAGS = (
+    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if _POSIX_DIR_FD_SUPPORTED
+    else os.O_RDONLY
+)
+_REGULAR_FLAGS = (
+    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if _POSIX_DIR_FD_SUPPORTED
+    else (os.O_RDONLY | getattr(os, "O_BINARY", 0))
+)
 
 
 def default_entry_flags(target_path: str) -> int:
@@ -433,7 +447,30 @@ def _snapshot(info: os.stat_result) -> tuple:
     return _identity(info), info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _reject_symlinks(path: Path, *, stop_at: Path | None = None) -> None:
+    cur = path
+    limit = stop_at.resolve() if stop_at is not None else None
+    while True:
+        if cur.is_symlink():
+            raise ValueError(f"Unsafe bundle path component: {cur}")
+        if limit is not None and cur == limit:
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+
 def read_bundle_file(path: Path, max_size: int) -> bytes:
+    if not _POSIX_DIR_FD_SUPPORTED:
+        _reject_symlinks(path)
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_size:
+            raise ValueError(f"Invalid bundle file type or size: {path}")
+        with path.open("rb") as source:
+            raw = source.read(max_size + 1)
+            if len(raw) != info.st_size or _snapshot(info) != _snapshot(os.fstat(source.fileno())):
+                raise ValueError(f"Bundle changed while reading: {path}")
+            return raw
     with os.fdopen(_open_no_links(path, _REGULAR_FLAGS), "rb") as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > max_size:
@@ -451,7 +488,40 @@ def _unlink_temp(directory: int, name: str) -> None:
         pass
 
 
+def _write_bundle_file_portable(path: Path, raw: bytes, inputs: list[Path]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _reject_symlinks(path)
+    try:
+        existing = os.lstat(path)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and (
+        not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1
+        or existing.st_size > ARD_MAX_BYTES
+        or any(path.resolve() == source.resolve() for source in inputs if source.exists())
+    ):
+        raise ValueError(f"Bundle output is not a suitable regular file: {path}")
+    if existing is not None:
+        with path.open("rb") as previous:
+            previous_raw = previous.read(ARD_MAX_BYTES + 1)
+            if (len(previous_raw) != existing.st_size or previous_raw[:10] != raw[:10]
+                    or _snapshot(existing) != _snapshot(os.fstat(previous.fileno()))):
+                raise ValueError(f"Refusing to overwrite a different file type: {path}")
+    temporary = path.parent / (".bundle-" + secrets.token_hex(16))
+    try:
+        with temporary.open("xb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def write_bundle_file(path: Path, raw: bytes, inputs: list[Path]) -> None:
+    if not _POSIX_DIR_FD_SUPPORTED:
+        _write_bundle_file_portable(path, raw, inputs)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         directory = _open_no_links(path.parent, _DIR_FLAGS)
@@ -618,11 +688,102 @@ def _commit_targets(staged: list[_StagedTarget]) -> None:
                     _unlink_temp(item.directory, item.backup)
 
 
+def _apply_host_deltas_portable(
+    entries: list[dict], root_dir: Path, *,
+    forward: bool = False, allow_already_applied: bool = False,
+) -> list[dict]:
+    root = root_dir.resolve()
+    if root == root.anchor or str(root) == root.anchor:
+        raise ValueError("Bundle apply requires a scratch directory")
+    _reject_symlinks(root_dir)
+    staged: list[tuple[Path, Path, Path | None, os.stat_result]] = []
+    candidates: list[Path] = []
+    results: list[dict] = []
+    seen_paths: set[Path] = set()
+    try:
+        for entry in entries:
+            target = entry["target_path"]
+            parts = validate_target_path(target).decode()[1:].split("/")
+            target_path = root.joinpath(*parts)
+            _reject_symlinks(target_path, stop_at=root)
+            resolved_target = target_path.resolve()
+            if not resolved_target.is_relative_to(root) or resolved_target in seen_paths:
+                raise ValueError(f"Unsafe or aliased scratch target: {target}")
+            seen_paths.add(resolved_target)
+            with target_path.open("rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError(f"Unsafe or aliased scratch target: {target}")
+                current = info.st_size, hashlib.file_digest(source, "sha256").digest()
+                if _snapshot(info) != _snapshot(os.fstat(source.fileno())):
+                    raise ValueError(f"Source changed while hashing {target}")
+                endpoint = ((entry["target_after_size"], entry["expected_after_sha256"])
+                            if forward else (entry["orig_size"], entry["orig_sha256"]))
+                before = ((entry["expected_before_size"], entry["expected_before_sha256"])
+                          if forward else current)
+                if current == endpoint and (not forward or (allow_already_applied and current != before)):
+                    status = "already_applied" if forward else "already_restored"
+                    results.append({"target_path": target, "status": status})
+                    continue
+                if current != before:
+                    raise ValueError(f"Precheck hash/size mismatch at {target}")
+                size, sha = endpoint
+                candidate = target_path.parent / (".bundle-new-" + secrets.token_hex(16))
+                candidates.append(candidate)
+                with candidate.open("w+b") as out:
+                    cursor = 0
+                    for offset, chunk in entry["chunks"]:
+                        if offset > cursor:
+                            source.seek(cursor)
+                            _copy_span(source, out, offset - cursor, target)
+                        out.write(chunk)
+                        cursor = offset + len(chunk)
+                    source.seek(cursor)
+                    _copy_span(source, out, size - cursor, target)
+                    out.flush()
+                    if os.fstat(out.fileno()).st_size != size:
+                        raise ValueError(f"Invalid delta endpoint size on {target}")
+                    out.seek(0)
+                    if hashlib.file_digest(out, "sha256").digest() != sha:
+                        raise ValueError(f"Invalid delta endpoint SHA-256 on {target}")
+                    os.fsync(out.fileno())
+                staged.append((target_path, candidate, None, info))
+                results.append({"target_path": target, "status": "applied" if forward else "restored"})
+        replaced: list[tuple[Path, Path]] = []
+        try:
+            for target_path, candidate, _unused, info in staged:
+                current = os.lstat(target_path)
+                if _snapshot(info) != _snapshot(current):
+                    raise ValueError(f"Target changed before publishing: {target_path.name}")
+                backup = target_path.parent / (".bundle-old-" + secrets.token_hex(16))
+                os.replace(target_path, backup)
+                try:
+                    os.replace(candidate, target_path)
+                except BaseException:
+                    os.replace(backup, target_path)
+                    raise
+                replaced.append((target_path, backup))
+        except BaseException:
+            for target_path, backup in reversed(replaced):
+                os.replace(backup, target_path)
+            raise
+        for _target_path, backup in replaced:
+            backup.unlink(missing_ok=True)
+        return results
+    finally:
+        for candidate in candidates:
+            candidate.unlink(missing_ok=True)
+
+
 def apply_host_deltas(
     entries: list[dict], root_dir: Path, *,
     forward: bool = False, allow_already_applied: bool = False,
 ) -> list[dict]:
     """Apply verified candidates in an existing, exclusive scratch tree."""
+    if not _POSIX_DIR_FD_SUPPORTED:
+        return _apply_host_deltas_portable(
+            entries, root_dir, forward=forward, allow_already_applied=allow_already_applied
+        )
     staged = []
     results = []
     seen_inodes = set()

@@ -1,0 +1,49 @@
+﻿param([switch]$UpgradePip)
+
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:PYTHONDONTWRITEBYTECODE = "1"
+$env:PYTHONUTF8 = "1"
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$Venv = Join-Path $RepoRoot '.venv'
+$Python = Join-Path $Venv 'Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $Venv)) {
+    if (Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue) {
+        $Launcher = 'py.exe'
+        $LauncherArgs = @('-3')
+    } elseif (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue) {
+        $Launcher = 'python.exe'
+        $LauncherArgs = @()
+    } else {
+        throw '未找到 py -3 或 python。请先安装 Python 3.11+。'
+    }
+    & $Launcher @LauncherArgs -B -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+    if ($LASTEXITCODE -ne 0) { throw '完整构建需要 Python 3.11 或更高版本。' }
+    & $Launcher @LauncherArgs -B -m venv $Venv
+    if ($LASTEXITCODE -ne 0) { throw '创建项目虚拟环境失败。' }
+}
+if (((Get-Item -LiteralPath $Venv -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    -not (Test-Path -LiteralPath (Join-Path $Venv 'pyvenv.cfg') -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $Python -PathType Leaf)) {
+    throw '已有 .venv 不是本项目可用的虚拟环境，已保留原目录并停止。'
+}
+& $Python -B -c 'import sys; sys.exit(sys.prefix == sys.base_prefix or sys.version_info < (3, 11))'
+if ($LASTEXITCODE -ne 0) { throw '需要 Python 3.11+ 虚拟环境。' }
+if ($UpgradePip) {
+    & $Python -B -m pip install --disable-pip-version-check --no-compile --upgrade pip
+    if ($LASTEXITCODE -ne 0) { throw '升级虚拟环境中的 pip 失败。' }
+}
+& $Python -B -m pip install --disable-pip-version-check --no-compile pyusb libusb-package Pillow unicorn capstone pyelftools ziglang pytest
+if ($LASTEXITCODE -ne 0) { throw '依赖安装失败。离线安装时请检查本地 wheel 目录。' }
+
+# 只核对文件，不导入 USB 包，不加载 DLL。
+& $Python -B -c "import importlib.util, sys; from pathlib import Path; s=importlib.util.find_spec('libusb_package'); sys.exit(0 if s and any((Path(d)/'libusb-1.0.dll').is_file() for d in s.submodule_search_locations or ()) else 1)"
+if ($LASTEXITCODE -ne 0) {
+    throw 'libusb-package 内未找到 libusb-1.0.dll。请检查该包是否与当前 Windows 和 Python 架构匹配。'
+}
+Write-Host '依赖和 libusb-1.0.dll 已就绪。可双击 a7c2-workflow.bat，选择 1 进行体检。'
+Write-Host '离线构建无需连接相机、设置以下变量或安装驱动。'
+Write-Host 'A7C2_PMCA_PATH 指向含 pmca 子目录的 Sony-PMCA-RE 根目录。'
+Write-Host 'A7C2_PINNED_SERIAL_SHA256 仅在本机环境中设置为经核验的机身序列号 SHA-256，勿写入项目。'
+Write-Host '普通 MSC 054C:0E8A 保留系统 USBSTOR。'
+Write-Host '仅服务模式 054C:0336（VID 054C / PID 0336）可通过 Zadig 绑定 WinUSB 或 libusbK。'

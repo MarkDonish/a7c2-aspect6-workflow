@@ -35,7 +35,8 @@
 
 - **流式单遍三向可逆性证明（`3 × 4 KiB` 静态 `.bss`）**：在切入 `TX_APPLYING` 写盘前，使用与 FD 绑定的双 `ARD1` 句柄流式逐块证明 `disk == before_sha256`、`fwd(disk) == after_sha256` 且 `rev(fwd(disk)) == before_sha256`；任一端点代次或内容不匹配则**零目标写盘直接拒绝**。
 - **看门狗超时自动回退**：前向写入进入 `TX_TRIAL` 后，若正常界面/系统进程（`im.elf` 等健康条件）未在时限内就位，冷启动自动按 `rollback.ard1` 逐字节复原 73 个文件、恢复 `/usr` 只读并执行 `WBI` 丢弃硬重启。
-- **状态丢失 / CRC 损坏零盲目透传（P0-06 收敛）**：当 `GuardState` CRC、版本或代次损坏，或状态文件缺失但检测到脏目标 / 残留 `ARD1` 包时，**禁止透传正常运行**，强制转入恢复流程。
+- **状态丢失 / CRC 损坏零盲目透传（P0-06 收敛）**：当 `GuardState` CRC、版本或代次损坏，或状态文件缺失但检测到脏目标 / 残留 `ARD1` 包时，**禁止透传正常运行**，强制转入恢复流程；Gate 2 v2 C 载荷 (`m3_guard_worker_jit.c`) 在 `state` 缺失时同样拒绝存在孤儿 `rollback.ard1`/`forward.ard1`/`rescue_once` 的卸载请求，且卸载前先以 SHA-256 认证当前 `/usr/bin/bootin.elf`。
+- **用户态零 Pre-Linux 写盘与 32 B 加密指纹强绑定**：Gate 3 v2 C 载荷 (`aspect6_apply_worker_jit.c`) 在用户态仅暂存 `forward.ard1`、`rollback.ard1` 与 `68 B` `A6TXS002` 状态，绝不直接改写 `/cp` 或 `/system`（全部 73 目标统一由早启 `aspect_tx_shim.elf` 原子执行）；且 Gate 2 / Gate 3 载荷在写入前均校验请求中的 `tx_generation`、`forward_sha256`、`rollback_sha256` 确实固化在已认证的 `aspect_tx_shim.elf` 内。
 - **回退失败硬锁死与软件 Fastboot（P0-05 收敛）**：`run_recovering()` 严格限制 `A6_TX_RETRIES = 2`。第 1 次失败保持 `TX_RECOVERING` 直接重启（绝不放行半恢复系统）；重试耗尽持久化锁定 `TX_HOLD`（`mode = RECOVERY_REQUIRED`, `boot_pending = 1`），并武装 `/setting/sen/smode = "UU"` 拉起软件 Fastboot（`/usr/bin/sen.elf` + `bootin.real.elf dmode=1`）。后续冷启永久保持 `TX_HOLD`。
 
 ---
@@ -57,4 +58,4 @@
 
 - **P0-01（Linux 启动前掉电撕裂）**：当 `/cp/cpapp-b.bin` 或 `/system/av-cam.bin` 在覆盖过程本身发生物理掉电撕裂导致连 Linux 都无法引导时，软件层早启守卫无法介入。
 - **真实 Flash 写放大**：`< 1 MiB` 预算已在逻辑写入账本（`guard/tools/aspect_transaction.py`）与虚拟盘严格核算（`stock_201` 与 `dev_custom_looks_201` 均为 `496,366 B` 逻辑上界），但 VFAT/ext2 目录项与闪存控制器实际物理擦写放大未在真机 eMMC 上测得实证。
-- **纯原厂 `2.01` 与第三方 `custom_201` 实机验收缺口**：纯原厂 `2.01`（`stock_201`）与第三方非重叠合并（`custom_201`）已完成离线全链路构建、73/73 主机双向 SHA-256 核验与 Sony `4.9.337-scel+` 真核 QEMU 多重启回滚验证，但**尚未在纯原厂实体机身上完成物理刷写与实拍验收**；所有实机写入锁保持默认关闭（`False`）。
+- **纯原厂 `2.01`、第三方 `custom_201` 与 Windows 原生联机实机缺口**：纯原厂 `2.01`（`stock_201`）与第三方非重叠合并（`custom_201`）已完成离线全链路构建、73/73 主机双向 SHA-256 核验与 Sony `4.9.337-scel+` 真核 QEMU 全 10 步生命周期验证（安装 v2 守卫 → 排队 → 早启写入 → 健康提交 → 回滚复原 → 卸载守卫），Windows 跨平台传输与脚本已通过模拟单测与静态校验；但**尚未在纯原厂实体机身及原生 Windows 宿主机完成物理 USB 刷写与实拍验收**；所有实机写入锁保持默认关闭（`False`），`gate3_live_aspect6.py --live apply/stage-apply` 保持显式硬阻断。

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,8 +20,10 @@ from elftools.elf.elffile import ELFFile
 M3_DIR = Path(__file__).resolve().parent.parent
 GUARD_DIR = M3_DIR.parent
 PHASE1_ROOT = GUARD_DIR.parent
-_LOCAL_VENV = PHASE1_ROOT / ".venv/bin/python"
-VENV_PY = _LOCAL_VENV if _LOCAL_VENV.exists() else Path(sys.executable)
+_LOCAL_VENV = PHASE1_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+VENV_PY = Path(sys.executable)
+if not importlib.util.find_spec("ziglang") and _LOCAL_VENV.is_file():
+    VENV_PY = _LOCAL_VENV
 
 SRC_C = M3_DIR / "src/m3_guard_worker_jit.c"
 M3_INC = M3_DIR / "include"
@@ -29,7 +34,19 @@ OUT_SO = BUILD_DIR / "m3_guard_worker.so"
 MANIFEST_JSON = BUILD_DIR / "m3_build_manifest.json"
 
 MAX_SO_BYTES = 32768
-R_AARCH64_RELATIVE = 1027
+
+
+def zig_command() -> list[str]:
+    """Prefer the active wheel, then native Zig, then the project venv."""
+    if importlib.util.find_spec("ziglang"):
+        return [sys.executable, "-B", "-m", "ziglang"]
+    zig = shutil.which("zig")
+    if zig:
+        return [zig]
+    if VENV_PY != Path(sys.executable):
+        return [str(VENV_PY), "-B", "-m", "ziglang"]
+    raise FileNotFoundError("Zig unavailable. Install ziglang in this Python or add zig to PATH.")
+
 
 M3_DLOPEN_HARNESS_C = r"""
 #define _POSIX_C_SOURCE 200809L
@@ -156,19 +173,9 @@ def audit_worker_so(so_path: Path) -> dict:
                     undef_syms.append(sym.name)
         assert len(undef_syms) == 0, f"Unexpected SHN_UNDEF symbols: {undef_syms}"
 
-        rela_types: list[int] = []
         for sec in elf.iter_sections():
-            if sec["sh_type"] == "SHT_REL":
-                raise AssertionError(f"Unexpected SHT_REL section: {sec.name}")
-            if sec["sh_type"] == "SHT_RELA":
-                for rel in sec.iter_relocations():
-                    rtype = int(rel["r_info_type"])
-                    rsym = int(rel["r_info_sym"])
-                    if rtype != R_AARCH64_RELATIVE or rsym != 0:
-                        raise AssertionError(
-                            f"Forbidden relocation in {sec.name}: type={rtype} sym={rsym}"
-                        )
-                    rela_types.append(rtype)
+            if sec["sh_type"] in ("SHT_REL", "SHT_RELA", "SHT_RELR") and sec["sh_size"]:
+                raise AssertionError(f"Unexpected relocations in {sec.name}")
 
         has_nonexec_stack = False
         for seg in elf.iter_segments():
@@ -230,8 +237,8 @@ def audit_worker_so(so_path: Path) -> dict:
         "dt_init": hex(dt_init),
         "dt_needed": dt_needed,
         "undef_syms": undef_syms,
-        "rela_count": len(rela_types),
-        "rela_types": sorted(set(rela_types)),
+        "rela_count": 0,
+        "rela_types": [],
         "first_svc_address": hex(insns[svc_idx].address),
         "init_disasm": [
             f"0x{ins.address:x}: {ins.mnemonic} {ins.op_str}".strip()
@@ -248,9 +255,7 @@ def compile_m3_dlopen_harness_bytes() -> tuple[bytes, dict]:
         harness_elf = td_path / "m3_dlopen_harness.elf"
         harness_c.write_text(M3_DLOPEN_HARNESS_C, encoding="utf-8")
         cmd = [
-            str(VENV_PY),
-            "-m",
-            "ziglang",
+            *zig_command(),
             "cc",
             "-target",
             "aarch64-linux-gnu.2.25",
@@ -263,7 +268,7 @@ def compile_m3_dlopen_harness_bytes() -> tuple[bytes, dict]:
             "-o",
             str(harness_elf),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             raise RuntimeError(
                 f"m3_dlopen_harness.elf build failed ({res.returncode}):\n{res.stdout}\n{res.stderr}"
@@ -299,17 +304,15 @@ def build() -> dict:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
     ver_res = subprocess.run(
-        [str(VENV_PY), "-m", "ziglang", "version"],
+        [*zig_command(), "version"],
         check=True,
         capture_output=True,
-        text=True,
+        encoding="utf-8", errors="replace",
     )
     zig_version = ver_res.stdout.strip()
 
     so_cmd = [
-        str(VENV_PY),
-        "-m",
-        "ziglang",
+        *zig_command(),
         "cc",
         "-target",
         "aarch64-linux-gnu",
@@ -346,7 +349,7 @@ def build() -> dict:
         "-o",
         str(OUT_SO),
     ]
-    res_so = subprocess.run(so_cmd, capture_output=True, text=True)
+    res_so = subprocess.run(so_cmd, capture_output=True, encoding="utf-8", errors="replace")
     if res_so.returncode != 0:
         raise RuntimeError(
             f"m3_guard_worker.so build failed ({res_so.returncode}):\n{res_so.stdout}\n{res_so.stderr}"
@@ -360,7 +363,7 @@ def build() -> dict:
         "m3_guard_worker_so": so_audit,
         "m3_dlopen_harness_elf": harness_audit,
     }
-    MANIFEST_JSON.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    MANIFEST_JSON.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
 

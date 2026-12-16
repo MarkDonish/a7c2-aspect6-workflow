@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
+import stat
 import struct
 import sys
 from typing import Any
@@ -38,13 +40,57 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _has_posix_open_flags() -> bool:
+    return hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")
+
+
+def _open_windows_input(path: Path):
+    """Reject links and reparse points, then check the open handle against the inspected file."""
+    before = path.lstat()
+    if (not stat.S_ISREG(before.st_mode)
+            or getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError(f"Expected a regular input file: {path.name}")
+    source = path.open("rb")
+    try:
+        opened = os.fstat(source.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+            raise ValueError(f"Input changed while opening: {path.name}")
+        return source
+    except BaseException:
+        source.close()
+        raise
+
+
 def _import_ext2_reader():
     scripts_str = str(SCRIPTS_DIR)
     if scripts_str not in sys.path:
         sys.path.insert(0, scripts_str)
     from extract_targets import Ext2Reader
 
-    return Ext2Reader
+    if _has_posix_open_flags():
+        return Ext2Reader
+
+    # ImageReader opens with O_NOFOLLOW | O_NONBLOCK. Keep its validation and
+    # existing context manager, changing only how the source is opened on Windows.
+    from extract_targets import MAX_IMAGE_BYTES
+    from unpack_bodydata import file_identity, verify_input
+
+    class WindowsExt2Reader(Ext2Reader):
+        def __init__(self, image_path, expected=None):
+            self.path = image_path
+            self.f = _open_windows_input(image_path)
+            try:
+                self.identity = (verify_input(self.f, image_path, expected)
+                                 if expected else file_identity(self.f))
+                self.image_size = self.identity[2]
+                if not 0 < self.image_size <= MAX_IMAGE_BYTES:
+                    raise ValueError(f"Unsupported filesystem image size: {self.image_size}")
+                self._read_geometry()
+            except BaseException:
+                self.close()
+                raise
+
+    return WindowsExt2Reader
 
 
 def is_bank5_string_uxc_name(filename: str) -> bool:
@@ -467,7 +513,8 @@ def read_official_cp(path: Path) -> bytes:
     from extract_targets import OFFICIAL_TARGETS
     from unpack_bodydata import assert_input_unchanged, open_regular, verify_input
 
-    with open_regular(path) as source:
+    opener = open_regular if _has_posix_open_flags() else _open_windows_input
+    with opener(path) as source:
         identity = verify_input(source, path, OFFICIAL_TARGETS["cpapp-b.bin"])
         data = source.read(identity[2])
         assert_input_unchanged(source, path, identity)

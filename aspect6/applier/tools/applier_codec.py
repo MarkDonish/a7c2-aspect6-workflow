@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Binary ABI codec for Aspect6 Forward Surgical Applier (A7AFD001 / A7A6Q001 / A7A6R001)."""
+"""Aspect6 AFD1 codec, v1/v2 worker requests and shared results."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,25 +18,30 @@ import ard_tool as at  # noqa: E402
 
 A6_AFD_MAGIC = b"A7AFD001"
 A6_REQ_MAGIC = b"A7A6Q001"
+A6_REQ_V2_MAGIC = b"A7A6Q002"
 A6_RES_MAGIC = b"A7A6R001"
 A6_ABI_VERSION = 1
+A6_ABI_VERSION_V2 = 2
 A6_NONCE_SIZE = 16
 A6_MAX_FILES = 128
 A6_AFD_MAX_BYTES = 512 * 1024
 A6_ARD_MAX_BYTES = 512 * 1024
 A6_REQ_SIZE = 240
+A6_REQ_V2_SIZE = 244
 A6_RES_SIZE = 228
 
 STRUCT_AFD_HDR = struct.Struct("<8sHHIIIII")
 STRUCT_AFD_FILE = struct.Struct("<HHIQQ32s32s")
 STRUCT_AFD_CHUNK = struct.Struct("<QII")
 STRUCT_A6_REQ = struct.Struct("<8sIII16s32s32s64sI32sI32sI")
+STRUCT_A6_REQ_V2 = struct.Struct("<8sIII16s32s32s68sI32sI32sI")
 STRUCT_A6_RES = struct.Struct("<8sIIiiiqiiII16sQQIIIIiii32s32s32s8s8sI")
 
 assert STRUCT_AFD_HDR.size == 32
 assert STRUCT_AFD_FILE.size == 88
 assert STRUCT_AFD_CHUNK.size == 16
 assert STRUCT_A6_REQ.size == A6_REQ_SIZE
+assert STRUCT_A6_REQ_V2.size == A6_REQ_V2_SIZE
 assert STRUCT_A6_RES.size == A6_RES_SIZE
 
 A6_OP_PRECHECK = 0
@@ -222,14 +227,45 @@ def pack_a6_request(
     afd_size: int,
     afd_sha256: str | bytes,
 ) -> bytes:
+    return _pack_a6_request(
+        False, op, flags, nonce, expected_stock_bootin_sha256, expected_shim_sha256,
+        armed_state_payload, ard_size, ard_sha256, afd_size, afd_sha256,
+    )
+
+
+def pack_a6_request_v2(
+    *,
+    op: int,
+    flags: int = 0,
+    nonce: bytes | str,
+    expected_stock_bootin_sha256: str | bytes,
+    expected_shim_sha256: str | bytes,
+    armed_state_payload: bytes,
+    ard_size: int,
+    ard_sha256: str | bytes,
+    afd_size: int,
+    afd_sha256: str | bytes,
+) -> bytes:
+    return _pack_a6_request(
+        True, op, flags, nonce, expected_stock_bootin_sha256, expected_shim_sha256,
+        armed_state_payload, ard_size, ard_sha256, afd_size, afd_sha256,
+    )
+
+
+def _pack_a6_request(
+    v2, op, flags, nonce, expected_stock_bootin_sha256, expected_shim_sha256,
+    armed_state_payload, ard_size, ard_sha256, afd_size, afd_sha256,
+) -> bytes:
+    wire = STRUCT_A6_REQ_V2 if v2 else STRUCT_A6_REQ
+    state_size = 68 if v2 else 64
     if op not in A6_OP_NAMES:
         raise ValueError(f"Unsupported A6 op: {op}")
     state_b = bytes(armed_state_payload)
-    if len(state_b) != 64:
-        raise ValueError(f"armed_state_payload must be 64 bytes, got {len(state_b)}")
-    prelim = STRUCT_A6_REQ.pack(
-        A6_REQ_MAGIC,
-        A6_ABI_VERSION,
+    if len(state_b) != state_size:
+        raise ValueError(f"armed_state_payload must be {state_size} bytes, got {len(state_b)}")
+    prelim = wire.pack(
+        A6_REQ_V2_MAGIC if v2 else A6_REQ_MAGIC,
+        A6_ABI_VERSION_V2 if v2 else A6_ABI_VERSION,
         int(op),
         int(flags),
         _normalize_nonce(nonce),
@@ -242,19 +278,27 @@ def pack_a6_request(
         _normalize_sha256(afd_sha256),
         0,
     )
-    crc = zlib.crc32(prelim[:236]) & 0xFFFFFFFF
-    return prelim[:236] + struct.pack("<I", crc)
+    crc = zlib.crc32(prelim[:-4]) & 0xFFFFFFFF
+    return prelim[:-4] + struct.pack("<I", crc)
 
 
 def unpack_a6_request(raw: bytes) -> dict:
-    if len(raw) != A6_REQ_SIZE:
-        raise ValueError(f"A6WorkerRequest must be {A6_REQ_SIZE} bytes, got {len(raw)}")
+    return _unpack_a6_request(raw, STRUCT_A6_REQ, A6_REQ_MAGIC, A6_ABI_VERSION)
+
+
+def unpack_a6_request_v2(raw: bytes) -> dict:
+    return _unpack_a6_request(raw, STRUCT_A6_REQ_V2, A6_REQ_V2_MAGIC, A6_ABI_VERSION_V2)
+
+
+def _unpack_a6_request(raw: bytes, wire: struct.Struct, expected_magic: bytes, expected_version: int) -> dict:
+    if len(raw) != wire.size:
+        raise ValueError(f"A6WorkerRequest must be {wire.size} bytes, got {len(raw)}")
     magic, ver, op, flags, nonce_b, stock_sha, shim_sha, state_b, ard_sz, ard_sha, afd_sz, afd_sha, crc = (
-        STRUCT_A6_REQ.unpack(raw)
+        wire.unpack(raw)
     )
-    if magic != A6_REQ_MAGIC or ver != A6_ABI_VERSION:
+    if magic != expected_magic or ver != expected_version:
         raise ValueError(f"Invalid A6WorkerRequest header: {magic!r} v{ver}")
-    calc_crc = zlib.crc32(raw[:236]) & 0xFFFFFFFF
+    calc_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
     if calc_crc != crc:
         raise ValueError(f"A6WorkerRequest CRC mismatch: 0x{calc_crc:08x} != 0x{crc:08x}")
     return {
@@ -347,7 +391,7 @@ def parse_a6_result(raw: bytes, expected_nonce: bytes | str | None = None) -> di
         bootin_sha, bootin_real_sha, rollback_ard_sha,
         wbi_before, wbi_after, crc,
     ) = STRUCT_A6_RES.unpack(raw)
-    if magic != A6_RES_MAGIC or ver != A6_ABI_VERSION:
+    if magic != A6_RES_MAGIC or ver not in (A6_ABI_VERSION, A6_ABI_VERSION_V2):
         raise ValueError(f"Invalid A6WorkerResult header: {magic!r} v{ver}")
     calc_crc = zlib.crc32(raw[:224]) & 0xFFFFFFFF
     if calc_crc != crc:

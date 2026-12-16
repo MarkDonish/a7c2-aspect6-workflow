@@ -17,14 +17,13 @@ APPLIER_DIR = TOOLS_DIR.parent
 ASPECT6_DIR = APPLIER_DIR.parent
 PHASE1_ROOT = ASPECT6_DIR.parent
 GUARD_DIR = PHASE1_ROOT / "guard"
-_LOCAL_VENV = PHASE1_ROOT / ".venv/bin/python"
-VENV_PY = _LOCAL_VENV if _LOCAL_VENV.exists() else Path(sys.executable)
 
 M3_TOOLS_DIR = GUARD_DIR / "m3/tools"
 if str(M3_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(M3_TOOLS_DIR))
 import build_m3_worker as bm3  # noqa: E402
 
+VENV_PY = bm3.VENV_PY
 SRC_C = APPLIER_DIR / "src/aspect6_apply_worker_jit.c"
 A6_INC = APPLIER_DIR / "include"
 GUARD_INC = GUARD_DIR / "include"
@@ -114,12 +113,12 @@ def compile_a6_dlopen_harness_bytes() -> tuple[bytes, dict]:
         he = td_path / "a6_dlopen_harness.elf"
         hc.write_text(A6_DLOPEN_HARNESS_C, encoding="utf-8")
         cmd = [
-            str(VENV_PY), "-m", "ziglang", "cc",
+            *bm3.zig_command(), "cc",
             "-target", "aarch64-linux-gnu.2.25",
             "-Os", "-Wall", "-Wextra", "-Werror",
             str(hc), "-ldl", "-o", str(he),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             raise RuntimeError(f"a6_dlopen_harness build failed:\n{res.stdout}\n{res.stderr}")
         data = he.read_bytes()
@@ -132,11 +131,11 @@ def compile_a6_dlopen_harness_bytes() -> tuple[bytes, dict]:
 def build() -> dict:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     ver_res = subprocess.run(
-        [str(VENV_PY), "-m", "ziglang", "version"], check=True, capture_output=True, text=True
+        [*bm3.zig_command(), "version"], check=True, capture_output=True, encoding="utf-8", errors="replace"
     )
     zig_version = ver_res.stdout.strip()
     so_cmd = [
-        str(VENV_PY), "-m", "ziglang", "cc",
+        *bm3.zig_command(), "cc",
         "-target", "aarch64-linux-musl",
         "-shared", "-fPIC", "-Os",
         "-Wall", "-Wextra", "-Wsometimes-uninitialized", "-Wconditional-uninitialized", "-Werror",
@@ -152,7 +151,7 @@ def build() -> dict:
         str(SRC_C),
         "-o", str(OUT_SO),
     ]
-    res_so = subprocess.run(so_cmd, capture_output=True, text=True)
+    res_so = subprocess.run(so_cmd, capture_output=True, encoding="utf-8", errors="replace")
     if res_so.returncode != 0:
         raise RuntimeError(f"aspect6_apply_worker.so build failed:\n{res_so.stdout}\n{res_so.stderr}")
 
@@ -163,7 +162,7 @@ def build() -> dict:
         "aspect6_apply_worker_so": so_audit,
         "a6_dlopen_harness_elf": harness_audit,
     }
-    MANIFEST_JSON.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    MANIFEST_JSON.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
 
@@ -173,7 +172,7 @@ def main() -> int:
     print(
         f"[OK] Built {so['path']} ({so['bytes']} bytes, sha256={so['sha256']}, "
         f"DT_INIT={so['dt_init']}, first_svc={so['first_svc_address']}, "
-        f"needed={len(so['dt_needed'])}, undef={len(so['undef_syms'])})"
+        f"needed={len(so['dt_needed'])}, undef={len(so['undef_syms'])}, rela={so['rela_count']})"
     )
     return 0
 

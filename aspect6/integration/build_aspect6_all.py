@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import argparse
 import filecmp
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import json
 import os
@@ -354,12 +357,27 @@ def build(profile: str = DEFAULT_PROFILE, baseline_dir: Path | None = None, out_
     with tempfile.TemporaryDirectory(prefix=".building-", dir=output) as td:
         stage = Path(td)
         result = _build_generation(plan, stage, profile, root, layers, legacy)
-        fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            _publish_generation(stage, None if legacy else output)
-        finally:
-            os.close(fd)
+        if fcntl is not None and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+            fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                _publish_generation(stage, None if legacy else output)
+            finally:
+                os.close(fd)
+        else:
+            lock_path = output / ".publish.lock"
+            with lock_path.open("a+b") as lock_file:
+                try:
+                    import msvcrt
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                    try:
+                        _publish_generation(stage, None if legacy else output)
+                    finally:
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except ImportError:
+                    _publish_generation(stage, None if legacy else output)
+            lock_path.unlink(missing_ok=True)
         return result
 
 

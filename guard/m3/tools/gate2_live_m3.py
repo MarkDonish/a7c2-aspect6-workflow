@@ -10,7 +10,7 @@ Strict Scope & Safety Invariants:
 - Pins camera identity to ILCE-7CM2 with m3_host_manager.PINNED_SERIAL_SHA256.
 - Dynamically verifies m3_guard_worker.so against m3_build_manifest.json at runtime
   (bytes <= 32768, sha256, dt_needed == [], undef_syms == [], rela_count == 0).
-- Enforces M3_TEMP_ALLOWLIST and MAX_M3_STAGE_BUDGET_BYTES (40,960 B << 1 MiB).
+- Enforces M3_TEMP_ALLOWLIST and the 40 KiB v1 or 64 KiB offline v2 staging cap.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
 import struct
@@ -39,7 +40,7 @@ for _p in (TOOLS_DIR, GUARD_DIR / "tools", GUARD_DIR / "gate1/tools"):
         sys.path.insert(0, _ps)
 
 import ard_tool as at  # noqa: E402
-import gate1_macos_transport as gmt  # noqa: E402
+import aspect_transaction as tx  # noqa: E402
 import m3_codec as mc  # noqa: E402
 import m3_host_manager as m3hm  # noqa: E402
 
@@ -63,7 +64,7 @@ DEFAULT_M3_MANIFEST_PATH = M3_DIR / "build/m3_build_manifest.json"
 DEFAULT_ASPECT6_SPEC_PATH = PHASE1_ROOT / "aspect6/config/aspect6_spec.json"
 
 PINNED_EXPECTED_IDENTITY: dict[str, str] = {
-    "model": gmt.MODEL,
+    "model": "ILCE-7CM2",
     "serial_sha256": m3hm.PINNED_SERIAL_SHA256,
 }
 
@@ -109,22 +110,24 @@ def _check_empty_or_new_dir(path: Path, label: str) -> Path:
 
 def _write_verified(dst: Path, data: bytes) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+    stream = tempfile.NamedTemporaryFile(dir=dst.parent, delete=False)
+    temporary = type(dst)(stream.name)
+    try:
+        with stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-            if temporary.read_bytes() != data:
-                raise RuntimeError(f"本地证据写入读回校验失败: {dst}")
-            os.replace(temporary, dst)
+        if temporary.read_bytes() != data:
+            raise RuntimeError(f"本地证据写入读回校验失败: {dst}")
+        os.replace(temporary, dst)
+        if os.name != "nt":
             directory_fd = os.open(dst.parent, os.O_RDONLY)
             try:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
-        finally:
-            temporary.unlink(missing_ok=True)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _load_aspect6_host_manager() -> Any:
@@ -136,7 +139,18 @@ def _load_aspect6_host_manager() -> Any:
     return a6hm
 
 
+def __getattr__(name: str) -> Any:
+    # The Gate 1 compatibility alias registers usb_transport. Keep module
+    # imports independent of the transport until a lock or session is needed.
+    if name == "gmt":
+        import gate1_macos_transport
+        return gate1_macos_transport
+    raise AttributeError(name)
+
+
 def _verify_safety_locks(aspect6_spec_path: Path) -> dict[str, Any]:
+    import gate1_macos_transport as gmt
+
     if gmt.CAMERA_WRITE_ENABLED is not False:
         raise RuntimeError("gate1_macos_transport.CAMERA_WRITE_ENABLED must remain False")
     if m3hm.M3_LIVE_DEVICE_ENABLED is not False:
@@ -145,6 +159,8 @@ def _verify_safety_locks(aspect6_spec_path: Path) -> dict[str, Any]:
         raise RuntimeError(
             f"Unexpected MAX_M3_STAGE_BUDGET_BYTES: {m3hm.MAX_M3_STAGE_BUDGET_BYTES}"
         )
+    if m3hm.MAX_M3_V2_STAGE_BUDGET_BYTES != 65536:
+        raise RuntimeError("Unexpected MAX_M3_V2_STAGE_BUDGET_BYTES")
     if m3hm.DRILL_TARGET_CAMERA_PATH != "/setting/a7c2_guard/drill_target.bin":
         raise RuntimeError(
             f"Unexpected DRILL_TARGET_CAMERA_PATH: {m3hm.DRILL_TARGET_CAMERA_PATH!r}"
@@ -196,6 +212,52 @@ def _verify_bootin_shim(bootin_shim_path: Path, *, include_bytes: bool = False) 
         "bytes": shim_size,
         "sha256": shim_sha,
     }
+
+
+def _resolve_guard_abi(guard_abi: str, universal_dir: Path | None) -> str:
+    if guard_abi not in ("auto", "v1", "v2"):
+        raise ValueError("guard_abi must be auto, v1 or v2")
+    if guard_abi == "auto":
+        return "v2" if universal_dir is not None else "v1"
+    if guard_abi == "v2" and universal_dir is None:
+        raise ValueError("--guard-abi v2 requires --universal-dir")
+    if guard_abi == "v1" and universal_dir is not None:
+        raise ValueError("--universal-dir requires a v2 guard")
+    return guard_abi
+
+
+def _verify_v2_shim(universal_dir: Path, *, include_bytes: bool = False) -> dict[str, Any]:
+    root = Path(universal_dir).resolve(strict=True)
+    summary_path = root / "universal_build_summary.json"
+    manifest_path = root / "guard/aspect_tx_build_manifest.json"
+    shim = root / "guard/aspect_tx_shim.elf"
+    for path in (summary_path, manifest_path, shim):
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f"Invalid universal input: {path.name}")
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (not isinstance(summary, dict) or summary.get("live_device_enabled") is not False
+            or summary.get("status") != "PASS" or summary.get("exit_code") != 0 or summary.get("conflicts") != []
+            or not isinstance(manifest, dict)):
+        raise ValueError("Invalid offline universal build summary or shim manifest")
+    generation = manifest.get("tx_generation")
+    if (not isinstance(generation, str) or not re.fullmatch("[0-9a-f]{64}", generation)
+            or generation != summary.get("tx_generation")):
+        raise ValueError("Universal shim tx_generation mismatch")
+    with shim.open("rb") as stream:
+        raw = stream.read(32769)
+    digest = _sha256_bytes(raw)
+    counts = (manifest.get("simd_insn_count"), manifest.get("armv81_plus_insn_count"))
+    if (not raw.startswith(b"\x7fELF") or len(raw) > 32768 or manifest.get("elf_bytes") != len(raw)
+            or type(manifest.get("elf_bytes")) is not int or digest == m3hm.EXPECTED_BOOTIN_SHIM_SHA256
+            or manifest.get("elf_sha256") != digest or summary.get("shim_elf_sha256") != digest
+            or any(type(count) is not int or count != 0 for count in counts)
+            or summary.get("shim") != manifest):
+        raise ValueError("Universal aspect_tx_shim.elf size, digest or instruction audit mismatch")
+    return {"path": str(shim), "bytes": len(raw), "sha256": digest, "tx_generation": generation,
+            "resolved_profile": summary.get("resolved_profile"),
+            "forward_sha256": manifest.get("forward_sha256"), "rollback_sha256": manifest.get("rollback_sha256"),
+            **({"_raw": raw} if include_bytes else {})}
 
 
 def _verify_worker_against_manifest(
@@ -289,11 +351,16 @@ def validate_gate2_guardrails(
     manifest_path: Path = DEFAULT_M3_MANIFEST_PATH,
     bootin_shim_path: Path = m3hm.BOOTIN_SHIM_PATH,
     aspect6_spec_path: Path = DEFAULT_ASPECT6_SPEC_PATH,
+    universal_dir: Path | None = None,
+    guard_abi: str = "auto",
     require_live_confirmations: bool = True,
     include_bytes: bool = False,
 ) -> dict[str, Any]:
     """Validate all Gate 2 safety locks, confirmations, and dynamic manifest/artifact digests."""
     locks = _verify_safety_locks(aspect6_spec_path)
+    abi = _resolve_guard_abi(guard_abi, universal_dir)
+    if abi == "v2" and op == "arm-drill":
+        raise ValueError("v2 aspect_tx_shim does not use v1 64B drill")
 
     out_dir: Path | None = None
     if require_live_confirmations:
@@ -320,30 +387,28 @@ def validate_gate2_guardrails(
         if output_dir is not None:
             out_dir = _check_empty_or_new_dir(Path(output_dir), "--output-dir")
 
-    shim_info = _verify_bootin_shim(bootin_shim_path, include_bytes=include_bytes)
     worker_info = _verify_worker_against_manifest(worker_so_path, manifest_path, include_bytes=include_bytes)
-
-    drill_bundle = m3hm.build_harmless_drill_bundle()
-    op_budgets = _compute_op_stage_budgets(
-        worker_info["bytes"],
-        shim_info["bytes"],
-        drill_bundle,
-    )
-    if op is not None:
-        if op_budgets[op] > m3hm.MAX_M3_STAGE_BUDGET_BYTES:
-            raise ValueError(
-                f"Gate 2 op {op} 暂存预算超限: {op_budgets[op]} B > {m3hm.MAX_M3_STAGE_BUDGET_BYTES} B"
-            )
+    if abi == "v2":
+        shim_info = _verify_v2_shim(universal_dir, include_bytes=include_bytes)
+        budget = m3hm.MAX_M3_V2_STAGE_BUDGET_BYTES
+        base = worker_info["bytes"] + mc.M3_REQ_V2_SIZE
+        drill_bundle = None
+        op_budgets = {"status": base, "install": base + shim_info["bytes"], "uninstall": base}
     else:
-        for k, bcnt in op_budgets.items():
-            if bcnt > m3hm.MAX_M3_STAGE_BUDGET_BYTES:
-                raise ValueError(
-                    f"Gate 2 op {k} 暂存预算超限: {bcnt} B > {m3hm.MAX_M3_STAGE_BUDGET_BYTES} B"
-                )
+        shim_info = _verify_bootin_shim(bootin_shim_path, include_bytes=include_bytes)
+        budget = m3hm.MAX_M3_STAGE_BUDGET_BYTES
+        drill_bundle = m3hm.build_harmless_drill_bundle()
+        op_budgets = _compute_op_stage_budgets(worker_info["bytes"], shim_info["bytes"], drill_bundle)
+    for name, size in op_budgets.items():
+        if (op is None or name == op) and size > budget:
+            raise ValueError(f"Gate 2 op {name} 暂存预算超限: {size} B > {budget} B")
 
     return {
         "ok": True,
         "scope": GATE2_SCOPE,
+        "guard_abi": abi,
+        "tx_generation": shim_info.get("tx_generation"),
+        "max_stage_budget_bytes": budget,
         "op": op,
         "output_dir": out_dir,
         "locks": locks,
@@ -369,17 +434,19 @@ class Gate2M3Session:
         _test_channel: Any = None,
         _test_camera: Any = None,
     ):
+        import gate1_macos_transport as gmt
+
+        self._transport = gmt
         if gmt.CAMERA_WRITE_ENABLED is not False:
             raise RuntimeError("CAMERA_WRITE_ENABLED must remain False")
         pinned = dict(PINNED_EXPECTED_IDENTITY)
         if expected_identity is not None:
             if (
-                expected_identity.get("model") != pinned["model"]
+                pinned["serial_sha256"] == "0" * 64
+                or expected_identity.get("model") != pinned["model"]
                 or expected_identity.get("serial_sha256") != pinned["serial_sha256"]
             ):
-                raise ValueError(
-                    f"Gate 2 expected_identity pinned to {pinned!r}, got {expected_identity!r}"
-                )
+                raise ValueError("Gate 2 expected_identity pinned to a configured model and nonzero serial digest")
         self.expected_identity = pinned
         self.media_released = media_released
         self.healthy = True
@@ -397,6 +464,7 @@ class Gate2M3Session:
             return self
 
         m3hm.ensure_live_device_enabled()
+        gmt = self._transport
         import usb.util
 
         gmt._ensure_vendor_on_path()
@@ -475,6 +543,7 @@ class Gate2M3Session:
     def __exit__(self, *args: Any) -> None:
         if not self._live_usb:
             return
+        gmt = self._transport
         import usb.util
 
         stopped = False
@@ -529,7 +598,7 @@ class Gate2M3Session:
         if response or len(out) < 4:
             raise RuntimeError(f"Jiritsu 响应格式错误: response={response}, len={len(out)}")
         status = struct.unpack_from("<I", out, 0)[0]
-        if missing and status == gmt.JIRITSU_ERR_NOT_FOUND:
+        if missing and status == self._transport.JIRITSU_ERR_NOT_FOUND:
             return None
         if status != 0:
             raise RuntimeError(f"Jiritsu 错误状态 0x{status:08x}")
@@ -545,20 +614,25 @@ class Gate2M3Session:
 
     def read_path(self, camera_path: str, missing: bool = False) -> bytes | None:
         """Read an arbitrary camera path via Jiritsu cmd 15 + cmd 17 (read-only)."""
-        jiritsu_path = gmt.validate_camera_read_path(camera_path)
+        jiritsu_path = self._transport.validate_camera_read_path(camera_path)
         self._select_jiritsu(jiritsu_path)
         return self._jiritsu(17, b"\x00\xff\x00", missing=missing)
 
-    def stage_m3_temp(self, name: str, data: bytes) -> None:
+    def stage_m3_temp(self, name: str, data: bytes, *,
+                      max_stage_budget_bytes: int = m3hm.MAX_M3_STAGE_BUDGET_BYTES) -> None:
         """Stage an allowlisted M3 temporary file inside /tmp/jiritsu/ with safety gates."""
         if name not in mc.M3_TEMP_ALLOWLIST:
             raise ValueError(f"禁止写入非白名单 M3 临时文件: {name!r}")
         if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
             raise ValueError("M3 临时文件数据必须为非空字节串")
         payload = bytes(data)
-        if self.staged_bytes_total + len(payload) > m3hm.MAX_M3_STAGE_BUDGET_BYTES:
+        if max_stage_budget_bytes not in (m3hm.MAX_M3_STAGE_BUDGET_BYTES, m3hm.MAX_M3_V2_STAGE_BUDGET_BYTES):
+            raise ValueError("Invalid M3 staging budget")
+        if self._live_usb and max_stage_budget_bytes != m3hm.MAX_M3_STAGE_BUDGET_BYTES:
+            raise RuntimeError("Universal Gate 2 is offline only")
+        if self.staged_bytes_total + len(payload) > max_stage_budget_bytes:
             raise RuntimeError(
-                f"M3 临时写入预算超限 ({self.staged_bytes_total + len(payload)} > {m3hm.MAX_M3_STAGE_BUDGET_BYTES})"
+                f"M3 临时写入预算超限 ({self.staged_bytes_total + len(payload)} > {max_stage_budget_bytes})"
             )
 
         if self.read_path("/etc/ld.so.preload", missing=True) is not None:
@@ -581,7 +655,7 @@ class Gate2M3Session:
         self._jiritsu(18, b"\x00\xff")
 
 
-def _decode_guard_state(raw: bytes | None) -> dict[str, Any]:
+def _decode_guard_state(raw: bytes | None, tx_generation: str | None = None) -> dict[str, Any]:
     if raw is None:
         return {
             "present": False,
@@ -598,6 +672,13 @@ def _decode_guard_state(raw: bytes | None) -> dict[str, Any]:
         "decode_error": None,
     }
     try:
+        if tx_generation is not None:
+            if len(raw) != tx.STATE.size or not raw.startswith(tx.STATE_MAGIC):
+                raise ValueError("Expected 68 B A6TXS002 guard state")
+            state = tx.decode_state(raw, tx_generation)
+            info["decoded"] = {**state, "magic": tx.STATE_MAGIC.decode("ascii"), "version": 2,
+                               "mode_name": GUARD_MODE_NAMES[state["mode"]]}
+            return info
         st = at.GuardState.from_bytes(raw)
         info["decoded"] = {
             "magic": at.GUARD_STATE_MAGIC.decode("ascii"),
@@ -654,6 +735,7 @@ def _assert_post_op_invariants(
     post_rescue_info: dict[str, Any] | None = None,
     post_sen_armed_info: dict[str, Any] | None = None,
     post_sen_smode_info: dict[str, Any] | None = None,
+    v2_shim: dict[str, Any] | None = None,
 ) -> None:
     res = op_out["result"]
 
@@ -682,9 +764,10 @@ def _assert_post_op_invariants(
                 f"Gate 2 {op_name} WBI 丢弃后 wbi_mode_after 必须为 '0'，实际为 {res.get('wbi_mode_after')!r}"
             )
 
-    if op_out["staged_bytes_total"] > m3hm.MAX_M3_STAGE_BUDGET_BYTES:
+    budget = m3hm.MAX_M3_V2_STAGE_BUDGET_BYTES if v2_shim else m3hm.MAX_M3_STAGE_BUDGET_BYTES
+    if op_out["staged_bytes_total"] > budget:
         raise RuntimeError(
-            f"Gate 2 {op_name} 暂存超出预算: {op_out['staged_bytes_total']} > {m3hm.MAX_M3_STAGE_BUDGET_BYTES}"
+            f"Gate 2 {op_name} 暂存超出预算: {op_out['staged_bytes_total']} > {budget}"
         )
 
     # Cross-check raw /setting/a7c2_guard readbacks with worker flags
@@ -710,7 +793,19 @@ def _assert_post_op_invariants(
         )
 
     decoded = post_state_info["decoded"]
-    if op_name == "install":
+    if v2_shim and op_name in ("status", "install"):
+        stock = (res["bootin_sha256"] == m3hm.STOCK_BOOTIN_SHA256 and
+                 not res["bootin_real_present"] and not post_state_info["present"])
+        installed = (res["bootin_sha256"] == v2_shim["sha256"] and res["bootin_real_present"]
+                     and res["bootin_real_sha256"] == m3hm.STOCK_BOOTIN_SHA256 and decoded is not None
+                     and decoded.get("generation") == v2_shim["tx_generation"])
+        if op_name == "install":
+            expected = tx.state_bytes(v2_shim["tx_generation"], tx.ROLLED_BACK)
+            if not installed or post_state_info["sha256"] != _sha256_bytes(expected):
+                raise RuntimeError("Gate 2 v2 install did not produce an inactive rolled_back guard")
+        elif not (stock or installed):
+            raise RuntimeError("Gate 2 v2 status found inconsistent boot images or guard state")
+    elif op_name == "install":
         if res.get("bootin_sha256") != m3hm.EXPECTED_BOOTIN_SHIM_SHA256:
             raise RuntimeError(
                 f"install 后 bootin.elf SHA-256 不符: {res.get('bootin_sha256')} != {m3hm.EXPECTED_BOOTIN_SHIM_SHA256}"
@@ -766,6 +861,8 @@ def _assert_post_op_invariants(
 
 
 def _requires_recovery(decoded: dict[str, Any]) -> bool:
+    if decoded.get("version") == 2:
+        return decoded["phase"] != "rolled_back"
     return decoded["mode"] == at.MODE_RECOVERY_REQUIRED or (
         decoded["mode"] == at.MODE_ROLLED_BACK and decoded["last_event"] in (
             at.EVENT_ROLLBACK_FAILED, at.EVENT_FASTBOOT_DOUBLE_CRASH,
@@ -862,7 +959,10 @@ def _render_gate2_markdown(
         f"- **CLI Op**: `{op_name}`",
         f"- **`/setting/a7c2_guard/state` Present**: `{post_state_info['present']}` (`{post_state_info['bytes']}` B, `sha256={post_state_info['sha256']}`)",
     ]
-    if decoded is not None:
+    if decoded and decoded.get("version") == 2:
+        lines.extend([f"  - phase: {decoded['phase']}, pending={decoded['boot_pending']}",
+                      f"  - generation: {decoded['generation']}, attempts={decoded['attempts']}"])
+    elif decoded is not None:
         lines.extend(
             [
                 f"  - `mode`: `{decoded['mode']}` (`{decoded['mode_name']}`)",
@@ -893,14 +993,14 @@ def _print_chinese_summary(
     post_drill_info: dict[str, Any],
     out_dir: Path,
     next_step: str,
+    budget: int = m3hm.MAX_M3_STAGE_BUDGET_BYTES,
 ) -> None:
     decoded = post_state_info.get("decoded")
-    mode_desc = (
-        f"{decoded['mode_name']} (pending={decoded['boot_pending']}, "
-        f"event={decoded['last_event_name']}, boot_count={decoded['boot_count']})"
-        if decoded is not None
-        else "absent"
-    )
+    mode_desc = "absent"
+    if decoded:
+        details = (f"phase={decoded['phase']}" if "phase" in decoded else
+                   f"event={decoded['last_event_name']}, boot_count={decoded['boot_count']}")
+        mode_desc = f"{decoded['mode_name']} (pending={decoded['boot_pending']}, {details})"
     print(f"=== Gate 2 M3 执行摘要 ({op_name} / {res['op_name']}) ===", flush=True)
     print(
         f"  安全门禁: self_unlinked={res['self_unlinked']}, euid_zero={res['euid_zero']}, "
@@ -909,7 +1009,7 @@ def _print_chinese_summary(
         flush=True,
     )
     print(
-        f"  暂存预算: {staged_bytes_total} / {m3hm.MAX_M3_STAGE_BUDGET_BYTES} B",
+        f"  暂存预算: {staged_bytes_total} / {budget} B",
         flush=True,
     )
     print(
@@ -942,6 +1042,8 @@ def run_gate2_op(
     manifest_path: Path = DEFAULT_M3_MANIFEST_PATH,
     bootin_shim_path: Path = m3hm.BOOTIN_SHIM_PATH,
     aspect6_spec_path: Path = DEFAULT_ASPECT6_SPEC_PATH,
+    universal_dir: Path | None = None,
+    guard_abi: str = "auto",
     flags: int | None = None,
     poll_timeout: float = 30.0,
     poll_interval: float = 0.25,
@@ -961,9 +1063,14 @@ def run_gate2_op(
         manifest_path=manifest_path,
         bootin_shim_path=bootin_shim_path,
         aspect6_spec_path=aspect6_spec_path,
+        universal_dir=universal_dir,
+        guard_abi=guard_abi,
         require_live_confirmations=False,
     )
 
+    generation = verified["tx_generation"]
+    if generation and getattr(session, "_live_usb", False):
+        raise RuntimeError("Universal Gate 2 is offline only")
     op_code = OP_NAME_TO_CODE[op_name]
     if flags is not None:
         effective_flags = int(flags)
@@ -979,7 +1086,7 @@ def run_gate2_op(
         if op_name == "uninstall"
         else None
     )
-    pre_state_info = _decode_guard_state(pre_state_raw)
+    pre_state_info = _decode_guard_state(pre_state_raw, generation)
     pre_drill_info = _classify_drill_target(pre_drill_raw)
     pre_sen_armed_info = _presence_info(pre_sen_armed_raw)
 
@@ -993,9 +1100,12 @@ def run_gate2_op(
             GUARD_FORWARD_ARD_CAMERA_PATH, GUARD_FORWARD_ARD_CAMERA_PATH + ".tmp",
         )
         transaction_paths = [p for p in candidates if session.read_path(p, missing=True) is not None]
+    elif generation and op_name != "status":
+        transaction_paths = [path for path in (GUARD_FORWARD_ARD_CAMERA_PATH, GUARD_FORWARD_ARD_CAMERA_PATH + ".tmp")
+                             if session.read_path(path, missing=True) is not None]
     invalid_state = pre_state_info["present"] and pre_dec is None
     busy = pre_dec is not None and (
-        pre_dec["boot_pending"] != 0 or pre_dec["flags"] & at.FLAG_PENDING_FORWARD
+        pre_dec["boot_pending"] != 0 or pre_dec.get("flags", 0) & at.FLAG_PENDING_FORWARD
         or pre_dec["mode"] not in (at.MODE_DISABLED, at.MODE_ROLLED_BACK)
         or _requires_recovery(pre_dec)
     )
@@ -1035,6 +1145,8 @@ def run_gate2_op(
             op_code,
             worker_so_bytes=verified["m3_guard_worker"]["_raw"],
             bootin_shim_bytes=verified["bootin_shim"]["_raw"],
+            tx_generation=generation,
+            expected_shim_sha256=verified["bootin_shim"]["sha256"],
             flags=effective_flags,
             poll_timeout=poll_timeout,
             poll_interval=poll_interval,
@@ -1083,7 +1195,7 @@ def run_gate2_op(
     bootin = _presence_info(session.read_path("/usr/bin/bootin.elf", missing=True))
     bootin_real = _presence_info(session.read_path("/usr/bin/bootin.real.elf", missing=True))
 
-    post_state_info = _decode_guard_state(post_state_raw)
+    post_state_info = _decode_guard_state(post_state_raw, generation)
     post_drill_info = _classify_drill_target(post_drill_raw)
     post_rollback_info = _presence_info(post_rollback_raw)
     post_rescue_info = _presence_info(post_rescue_raw)
@@ -1095,7 +1207,8 @@ def run_gate2_op(
     )
 
     res = op_out["result"]
-    next_step = _build_next_step_guidance(op_name, post_state_info, post_drill_info, res)
+    next_step = ("仅限离线模拟，未执行实机操作。" if generation else
+                 _build_next_step_guidance(op_name, post_state_info, post_drill_info, res))
     md_text = _render_gate2_markdown(
         op_out["markdown_report"],
         op_name,
@@ -1155,6 +1268,8 @@ def run_gate2_op(
         "op_name": op_name,
         "op": op_code,
         "op_code_name": op_out["op_name"],
+        "guard_abi": verified["guard_abi"],
+        "tx_generation": generation,
         "effective_flags": effective_flags,
         "firmware_version_confirmed": "2.01",
         "identity": getattr(session, "identity", None),
@@ -1183,7 +1298,12 @@ def run_gate2_op(
             post_rescue_info=post_rescue_info,
             post_sen_armed_info=post_sen_armed_info,
             post_sen_smode_info=post_sen_smode_info,
+            v2_shim=verified["bootin_shim"] if generation else None,
         )
+        if generation and op_name == "status" and pre_state_raw != post_state_raw:
+            raise RuntimeError("Gate 2 v2 status changed guard state")
+        if generation and op_out["staged_bytes_total"] != verified["op_stage_budgets_bytes"][op_name]:
+            raise RuntimeError("Gate 2 v2 staging byte count mismatch")
         if (not bootin["present"] or bootin["sha256"] != res.get("bootin_sha256")
                 or bootin["bytes"] != res.get("bootin_size")
                 or bootin_real["present"] != res.get("bootin_real_present")
@@ -1218,6 +1338,7 @@ def run_gate2_op(
         post_drill_info,
         out_root,
         next_step,
+        verified["max_stage_budget_bytes"],
     )
     return result_doc
 
@@ -1234,9 +1355,12 @@ def run_dry_run(
     manifest_path: Path = DEFAULT_M3_MANIFEST_PATH,
     bootin_shim_path: Path = m3hm.BOOTIN_SHIM_PATH,
     aspect6_spec_path: Path = DEFAULT_ASPECT6_SPEC_PATH,
+    universal_dir: Path | None = None,
+    guard_abi: str = "auto",
     poll_timeout: float = 30.0,
 ) -> int:
     """100% offline Gate 2 pre-flight verification with zero USB/PMCA imports."""
+    initial_usb = any(m.startswith(("usb", "pmca")) for m in sys.modules)
     info = validate_gate2_guardrails(
         op=op,
         poll_timeout=poll_timeout,
@@ -1244,6 +1368,8 @@ def run_dry_run(
         manifest_path=manifest_path,
         bootin_shim_path=bootin_shim_path,
         aspect6_spec_path=aspect6_spec_path,
+        universal_dir=universal_dir,
+        guard_abi=guard_abi,
         require_live_confirmations=False,
     )
     locks = info["locks"]
@@ -1251,7 +1377,7 @@ def run_dry_run(
     worker = info["m3_guard_worker"]
     budgets = info["op_stage_budgets_bytes"]
     drill = info["drill_bundle"]
-    usb_loaded = any(m.startswith("usb") or m.startswith("pmca") for m in sys.modules)
+    usb_loaded = any(m.split(".")[0] in ("usb", "pmca") for m in sys.modules)
 
     print("=== A7C II (ILCE-7CM2 2.01) Gate 2 Live M3 Dry-Run (100% OFFLINE) ===")
     print(f"Scope Lock                  = {GATE2_SCOPE} (ZERO Aspect6 / .afd1)")
@@ -1259,13 +1385,11 @@ def run_dry_run(
     print(f"M3_LIVE_DEVICE_ENABLED      = {locks['m3_host_manager_live_locked']}")
     print(f"ASPECT6_LIVE_DEVICE_ENABLED = {locks['aspect6_live_device_enabled']}")
     print(f"aspect6_spec.live_device    = {locks['aspect6_spec_live_device_enabled']}")
+    print(f"Guard ABI                   = {info['guard_abi']}")
+    print(f"USB/PMCA Modules Loaded     = {initial_usb} (prefix scan on entry, includes usb_transport)")
+    print(f"PyUSB or PMCA imported      = {usb_loaded}")
     print(
-        f"Pinned Identity             = {PINNED_EXPECTED_IDENTITY['model']} "
-        f"(serial_sha256={PINNED_EXPECTED_IDENTITY['serial_sha256']})"
-    )
-    print(f"USB/PMCA Modules Loaded     = {usb_loaded}")
-    print(
-        f"bootin_shim.elf             = {shim['path']} "
+        f"{Path(shim['path']).name:<27} = {shim['path']} "
         f"({shim['bytes']} B, sha256={shim['sha256']})"
     )
     print(
@@ -1277,6 +1401,12 @@ def run_dry_run(
         f"(dt_needed={worker['dt_needed']}, undef_syms={worker['undef_syms']}, rela_count={worker['rela_count']})"
     )
     print(f"M3_TEMP_ALLOWLIST           = {sorted(mc.M3_TEMP_ALLOWLIST)}")
+    if info["guard_abi"] == "v2":
+        print(f"Transaction generation      = {info['tx_generation']}")
+        print(f"Max Staging Budget          = {info['max_stage_budget_bytes']} B")
+        for name, size in budgets.items():
+            print(f"  - {name:<10}: {size:>5} B")
+        return 0
     print(
         f"Harmless Drill Payload      = {drill['target_path']} "
         f"({drill['drill_mut_size']} B -> {drill['drill_orig_size']} B, "
@@ -1333,11 +1463,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--worker-so", type=Path, default=m3hm.M3_WORKER_SO_PATH)
     ap.add_argument("--manifest", type=Path, default=DEFAULT_M3_MANIFEST_PATH)
     ap.add_argument("--bootin-shim", type=Path, default=m3hm.BOOTIN_SHIM_PATH)
+    ap.add_argument("--universal-dir", type=Path)
+    ap.add_argument("--guard-abi", choices=("auto", "v1", "v2"), default="auto")
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
+    abi = _resolve_guard_abi(args.guard_abi, args.universal_dir)
+    if abi == "v2" and (args.live or args.cleanup_only):
+        raise RuntimeError("Universal Gate 2 is offline only")
     if args.live:
         guard = validate_gate2_guardrails(
             op=args.op,
@@ -1377,6 +1512,8 @@ def main(argv: list[str] | None = None) -> int:
 
     return run_dry_run(
         op=args.op,
+        universal_dir=args.universal_dir,
+        guard_abi=abi,
         worker_so_path=args.worker_so,
         manifest_path=args.manifest,
         bootin_shim_path=args.bootin_shim,

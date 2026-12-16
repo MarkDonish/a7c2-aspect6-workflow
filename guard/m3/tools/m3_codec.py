@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Binary ABI codec and Markdown renderer for Milestone 3 Guard Worker (A7M3Q001 / A7M3R001)."""
+"""Milestone 3 Guard Worker v1/v2 request codec and shared result renderer."""
 from __future__ import annotations
 
 import struct
 import zlib
 
 M3_REQ_MAGIC = b"A7M3Q001"
+M3_REQ_V2_MAGIC = b"A7M3Q002"
 M3_RES_MAGIC = b"A7M3R001"
 M3_ABI_VERSION = 1
+M3_ABI_VERSION_V2 = 2
 M3_NONCE_SIZE = 16
 M3_REQ_SIZE = 276
+M3_REQ_V2_SIZE = 280
 M3_RES_SIZE = 204
 
 M3_REQ_STRUCT = struct.Struct("<8sIII16s32s32s64sI32sI32sI32sI")
+M3_REQ_V2_STRUCT = struct.Struct("<8sIII16s32s32s68sI32sI32sI32sI")
 M3_RES_STRUCT = struct.Struct("<8sIIiiqiiII16sQQII32s32s32s8s8sI")
 
 assert M3_REQ_STRUCT.size == M3_REQ_SIZE
+assert M3_REQ_V2_STRUCT.size == M3_REQ_V2_SIZE
 assert M3_RES_STRUCT.size == M3_RES_SIZE
 
 M3_OP_STATUS_VERIFY = 0
@@ -108,6 +113,42 @@ def pack_m3_request(
     drill_mut_size: int = 0,
     drill_mut_sha256: str | bytes = b"\x00" * 32,
 ) -> bytes:
+    return _pack_m3_request(
+        False, op, flags, nonce, expected_stock_bootin_sha256, expected_shim_sha256,
+        state_payload, ard_size, ard_sha256, drill_orig_size, drill_orig_sha256,
+        drill_mut_size, drill_mut_sha256,
+    )
+
+
+def pack_m3_request_v2(
+    *,
+    op: int,
+    flags: int = 0,
+    nonce: bytes | str,
+    expected_stock_bootin_sha256: str | bytes = b"\x00" * 32,
+    expected_shim_sha256: str | bytes = b"\x00" * 32,
+    state_payload: bytes = b"\x00" * 68,
+    ard_size: int = 0,
+    ard_sha256: str | bytes = b"\x00" * 32,
+    drill_orig_size: int = 0,
+    drill_orig_sha256: str | bytes = b"\x00" * 32,
+    drill_mut_size: int = 0,
+    drill_mut_sha256: str | bytes = b"\x00" * 32,
+) -> bytes:
+    return _pack_m3_request(
+        True, op, flags, nonce, expected_stock_bootin_sha256, expected_shim_sha256,
+        state_payload, ard_size, ard_sha256, drill_orig_size, drill_orig_sha256,
+        drill_mut_size, drill_mut_sha256,
+    )
+
+
+def _pack_m3_request(
+    v2, op, flags, nonce, expected_stock_bootin_sha256, expected_shim_sha256,
+    state_payload, ard_size, ard_sha256, drill_orig_size, drill_orig_sha256,
+    drill_mut_size, drill_mut_sha256,
+) -> bytes:
+    wire = M3_REQ_V2_STRUCT if v2 else M3_REQ_STRUCT
+    state_size = 68 if v2 else 64
     if op not in M3_OP_NAMES:
         raise ValueError(f"Unsupported M3 operation: {op}")
     nonce_b = _normalize_nonce(nonce)
@@ -118,12 +159,12 @@ def pack_m3_request(
     d_mut_sha = _normalize_sha256(drill_mut_sha256)
 
     state_b = bytes(state_payload)
-    if len(state_b) != 64:
-        raise ValueError(f"state_payload must be 64 bytes, got {len(state_b)}")
+    if len(state_b) != state_size:
+        raise ValueError(f"state_payload must be {state_size} bytes, got {len(state_b)}")
 
-    prelim = M3_REQ_STRUCT.pack(
-        M3_REQ_MAGIC,
-        M3_ABI_VERSION,
+    prelim = wire.pack(
+        M3_REQ_V2_MAGIC if v2 else M3_REQ_MAGIC,
+        M3_ABI_VERSION_V2 if v2 else M3_ABI_VERSION,
         int(op),
         int(flags),
         nonce_b,
@@ -138,13 +179,21 @@ def pack_m3_request(
         d_mut_sha,
         0,
     )
-    crc = zlib.crc32(prelim[:272]) & 0xFFFFFFFF
-    return prelim[:272] + struct.pack("<I", crc)
+    crc = zlib.crc32(prelim[:-4]) & 0xFFFFFFFF
+    return prelim[:-4] + struct.pack("<I", crc)
 
 
 def unpack_m3_request(raw: bytes) -> dict:
-    if len(raw) != M3_REQ_SIZE:
-        raise ValueError(f"M3WorkerRequest must be {M3_REQ_SIZE} bytes, got {len(raw)}")
+    return _unpack_m3_request(raw, M3_REQ_STRUCT, M3_REQ_MAGIC, M3_ABI_VERSION)
+
+
+def unpack_m3_request_v2(raw: bytes) -> dict:
+    return _unpack_m3_request(raw, M3_REQ_V2_STRUCT, M3_REQ_V2_MAGIC, M3_ABI_VERSION_V2)
+
+
+def _unpack_m3_request(raw: bytes, wire: struct.Struct, expected_magic: bytes, expected_version: int) -> dict:
+    if len(raw) != wire.size:
+        raise ValueError(f"M3WorkerRequest must be {wire.size} bytes, got {len(raw)}")
     (
         magic,
         version,
@@ -161,13 +210,13 @@ def unpack_m3_request(raw: bytes) -> dict:
         drill_mut_size,
         drill_mut_sha,
         crc32,
-    ) = M3_REQ_STRUCT.unpack(raw)
+    ) = wire.unpack(raw)
 
-    if magic != M3_REQ_MAGIC:
-        raise ValueError(f"Bad request magic: {magic!r}, expected {M3_REQ_MAGIC!r}")
-    if version != M3_ABI_VERSION:
+    if magic != expected_magic:
+        raise ValueError(f"Bad request magic: {magic!r}, expected {expected_magic!r}")
+    if version != expected_version:
         raise ValueError(f"Unsupported request version: {version}")
-    calc_crc = zlib.crc32(raw[:272]) & 0xFFFFFFFF
+    calc_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
     if calc_crc != crc32:
         raise ValueError(f"Request CRC-32 mismatch: got 0x{calc_crc:08x}, expected 0x{crc32:08x}")
 
@@ -286,7 +335,7 @@ def parse_m3_result(raw: bytes, expected_nonce: bytes | str | None = None) -> di
 
     if magic != M3_RES_MAGIC:
         raise ValueError(f"Bad result magic: {magic!r}, expected {M3_RES_MAGIC!r}")
-    if version != M3_ABI_VERSION:
+    if version not in (M3_ABI_VERSION, M3_ABI_VERSION_V2):
         raise ValueError(f"Unsupported result version: {version}")
 
     calc_crc = zlib.crc32(raw[:200]) & 0xFFFFFFFF
