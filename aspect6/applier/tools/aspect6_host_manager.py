@@ -84,10 +84,15 @@ def _check_identity(doc: dict, profile: str, baseline: Path) -> None:
     if (not isinstance(camera, dict) or camera.get("model") != "ILCE-7CM2"
             or camera.get("firmware_version") != "2.01"):
         raise ValueError("Unsupported camera in Aspect6 master manifest")
-    pin = m3hm.PINNED_SERIAL_SHA256.lower()
-    if pin == "0" * 64 and camera.get("serial_sha256") != pin:
-        pin = b6._gate1_manifest(baseline, profile)["identity"]["serial_sha256"].lower()
-    if not re.fullmatch("[0-9a-f]{64}", pin) or str(camera.get("serial_sha256", "")).lower() != pin:
+    manifest_serial = str(camera.get("serial_sha256", "")).lower()
+    base_serial = b6._gate1_manifest(baseline, profile)["identity"]["serial_sha256"].lower()
+    configured_pin = m3hm.PINNED_SERIAL_SHA256.lower()
+    env_pin = os.environ.get("A7C2_PINNED_SERIAL_SHA256", "").lower()
+    if not re.fullmatch("[0-9a-f]{64}", manifest_serial) or manifest_serial != base_serial:
+        raise ValueError("Aspect6 master manifest serial pin mismatch")
+    if configured_pin != "0" * 64 and configured_pin != env_pin and manifest_serial != configured_pin:
+        raise ValueError("Aspect6 master manifest serial pin mismatch")
+    if base_serial != "0" * 64 and env_pin and env_pin != "0" * 64 and manifest_serial != env_pin:
         raise ValueError("Aspect6 master manifest serial pin mismatch")
 
 

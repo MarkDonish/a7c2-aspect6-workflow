@@ -1,61 +1,54 @@
-# A7C II · macOS 离线工作流
+# Sony A7C II · macOS 桌面工作流
 
-适用于 Sony ILCE-7CM2（A7C II）固件 2.01。请断开相机。体检和 Gate 1 预检可以直接运行。后面的步骤需要事先保存的本机完整备份，包含 73 个目标文件。
+适用机型为 ILCE-7CM2，固件 2.01。**请保持相机断开。** 本版可在电脑上校验备份、演练注入与回滚、保存断点和导出诊断。预演不会生成机身备份，也不会改变相机。
 
-## 1. 准备环境
+## 安装与启动
 
-在终端进入项目根目录（能看到 `aspect6` 和 `launchers` 的那一层）。`--help` 和 `doctor` 只需 Python 3.10+ 标准库。完整构建使用 Python 3.11+，建议 3.12。
+在包含 `aspect6` 和 `launchers` 的项目根目录打开终端。请使用 Python 3.11+，建议 3.12。桌面窗口还需要 Tk 和可用的图形会话。
 
 ```bash
 ./launchers/macos/install-deps-macos.sh
-./launchers/macos/a7c2-workflow.sh doctor
+wf="./launchers/macos/a7c2-workflow.sh"
+"$wf" doctor
+"$wf" gui
 ```
 
-安装器使用项目的 `.venv`，不会安装系统驱动。pip 默认使用配置的软件源。在隔离电脑上，先备好适配本机系统、架构和 Python 版本的全部 wheel，再改用以下命令。
+- 安装器使用项目的 `.venv`。安装完依赖后先检查 3 份 C 工作库、构建清单和 ELF，缺失时自动调用 `prepare-workers` 用本地 `ziglang` 编译。GUI 的「环境与驱动」页也提供「强制重建工作库」按钮。
+- 如需可选的 Sony-PMCA-RE（MIT），安装时加 `--with-pmca`。有 Git 时下载到 `.vendor/Sony-PMCA-RE`，未安装 Git 时显示手动命令。已有的 `A7C2_PMCA_PATH` 优先。
+- 完全离线安装需备齐本机匹配的 wheel，省略下载选项并运行 `PIP_NO_INDEX=1 PIP_FIND_LINKS="$PWD/wheels" ./launchers/macos/install-deps-macos.sh`。
+- 也可在 Finder 双击 `launchers/macos/a7c2-workflow.command`，选 **1**。无窗口时可用 `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B aspect6/tools/a7c2_gui.py --check` 查看 JSON。`tk_available` 表示可找到模块，图形会话需另行确认。
 
-```bash
-PIP_NO_INDEX=1 PIP_FIND_LINKS="$PWD/wheels" ./launchers/macos/install-deps-macos.sh
-```
+## 桌面操作
 
-如需系统 libusb、QEMU 和设备树编译器，可在备有 Homebrew 的环境执行 `brew install libusb qemu dtc`。普通离线预检无需这些工具。图标构建使用 Arial Bold，如系统没有默认字体，可用 `ASPECT6_ICON_FONT` 指向本机的 Arial Bold 字体文件。
+1. **环境与驱动**　运行体检、校验工作库和 USB 离线演练。`usb-check` 默认列出 3 轮、每次读取上限 20 秒的计划，不枚举 USB。
+2. **一键通用注入（断点续跑）**　选择备份目录之外的独立会话目录。基线选择本机完整备份中的 `original`，优先用 `auto` 自动识别 `stock_201`、`dev_custom_looks_201` 或 `custom_201`。自定义备份可指定官方 2.01 参考目录。离线预演不会创建第二备份。点“注入离线演练 / 续跑”。
+3. **查看断点**　缺少基线时流程会停在等待备份。再次选择同一会话和外部基线后续跑。出现 `conflict_blocked` 时先核对预检报告。完整预演应核对正向和回退各 73/73。
+4. **一键无损回滚与卸载**　沿用原会话和基线，点“回滚与卸载预演”。此处只验证回滚产物。两页的实机双确认复选框默认全部不勾选，仅在全部勾选且二次弹窗确认后才触发实机命令。
+5. **日志与诊断导出**　选择会话，另存为 ZIP，分享前核对内容。清空窗口日志不会删除会话。**电脑端工作台** 可打开离线网页或文件备份助手，需发布包内含 `workbench/`。
 
-## 2. 使用入口
+## 命令行预演
 
-在 Finder 双击 `launchers/macos/a7c2-workflow.command`，按数字选择操作。菜单输入完整路径即可，含空格时也无需另加引号。命令行传参时请给路径加引号。启动器优先选用项目的 `.venv/bin/python`，其次使用 `python3`。
-
-```bash
-./launchers/macos/a7c2-workflow.sh --help
-./launchers/macos/a7c2-workflow.sh backup --help
-./launchers/macos/a7c2-workflow.sh doctor --json
-```
-
-菜单 7 可打开本地网页或文件备份助手。命令行可分别使用 `workbench --open` 和 `workbench --backup-gui`。`workbench --print-path` 只显示网页路径。开发包可能缺少 `workbench/`，不影响其他离线命令。
-
-## 3. 从已有备份到两道预检
-
-将 `base` 换成本机备份中的 `original` 目录，`out` 换成备份目录之外的新目录。下列命令通过 `&&` 在任一步失败时停止。
+替换示例路径，每步成功后再继续。续跑时复用 `session`，外部基线需再次传入。可在 `inject` 后追加 `--second-backup-dir` 和 `--official-dir` 及对应路径。
 
 ```bash
 wf="./launchers/macos/a7c2-workflow.sh"
-base="$PWD/backups/stock_201_20261028/original"
-out="$PWD/离线构建 01"
-
-"$wf" doctor &&
-"$wf" backup --full-73 --dry-run &&
-"$wf" preflight --baseline-dir "$base" --json-out "$out/check.json" --md-out "$out/check.md" &&
-"$wf" build --baseline-dir "$base" --out-dir "$out" --profile auto &&
-"$wf" guard --dry-run --guard-abi v2 --universal-dir "$out" &&
-"$wf" apply --dry-run --guard-abi v2 --universal-dir "$out" --baseline-dir "$base"
+session="$PWD/会话 01"
+base="$PWD/本机备份/original"
+"$wf" doctor --json
+"$wf" prepare-workers
+"$wf" usb-check --rounds 3 --max-read-seconds 20
+"$wf" inject --session-dir "$session" --baseline-dir "$base" --profile auto
+"$wf" status --session-dir "$session"
+"$wf" rollback --session-dir "$session" --baseline-dir "$base"
+"$wf" export-diagnostics --session-dir "$session" --out-zip "$PWD/诊断 01.zip"
 ```
 
-- **Gate 1 不会生成备份。** `backup --full-73` 默认进入 `--dry-run`，只列出检查计划。没有完整备份时请停在这里。
-- 在 `check.md` 中查看分类和冲突。遇到 `conflict_blocked`（退出码 2）请停止。自定义备份需要官方 2.01 参考文件，给 `preflight` 与 `build` 都加上 `--official-dir "$PWD/extracted/targets"`，按实际位置替换该目录。
-- 完成构建后检查 `universal_build_summary.json` 的 `host_roundtrip`，正向和回退应各匹配 73/73。仅检查往返时可用 `build --skip-shim`，此时没有 v2 守卫文件，不能继续后两步。两道预检都使用完整构建的输出根目录。
+菜单 **8** 对应 `workbench --open` 和 `workbench --backup-gui`。`workbench --print-path` 只显示网页路径。
 
-## 4. 安全边界
+## 连接与恢复边界
 
-`ASPECT6_LIVE_DEVICE_ENABLED = False`，`CAMERA_WRITE_ENABLED = False`。菜单只执行离线操作。命令行会原样转发显式参数，请勿使用 `--live` 或 `--cleanup-only`。离线流程无需设置 `A7C2_PMCA_PATH` 或 `A7C2_PINNED_SERIAL_SHA256`，不要把机身信息、备份或私有构建结果上传。
-
-macOS 无需 Zadig。换用 Windows 时，普通 MSC `054C:0E8A` 必须保留系统 `USBSTOR`，仅服务模式 `054C:0336` 才涉及 Zadig 的 `WinUSB` / `libusbK`。
-
-**纯原厂 2.01 尚未实体机实测。** P0-01 物理掉电风险仍未关闭。若掉电导致设备在 Linux 和守卫启动前就无法继续启动，守卫可能没有执行回退的机会。离线往返和模拟演练均无法证明这种情况下能恢复。流程在 Gate 3 预检结束。
+- `ASPECT6_LIVE_DEVICE_ENABLED = False`，`CAMERA_WRITE_ENABLED = False`。静态写锁永久关闭，交互菜单默认只跑离线演练。GUI 或 CLI 执行实机 v2 `inject`/`rollback` 必须同时满足全部 3 项确认（固件 `2.01`、电量 `>50%`、知悉硬件风险）、`--i-understand-hardware-risks`、`A7C2_UNLOCK_UNIVERSAL_LIVE=1` 与 Gate 1 非零 64 位序列号指纹绑定（v1 实机写入永久阻断）。
+- “联机只读检测”单独请求确认，会访问 USB。联机前关闭“照片”（Photos）和“图像捕捉”（Image Capture）。只读访问可能需要 `sudo` 权限，请勿以管理员身份启动整个 GUI。
+- macOS 无需 Zadig。Windows 的 `054C:0E8A` 保留 `USBSTOR`，仅 `054C:0336` 涉及 Zadig 的 `WinUSB` 或 `libusbK`。`054C:096F` 涉及拔电池冷启。
+- 离线演练无需断电。仅在已明确可以安全断电后，拔 USB、关机、拔电池至少 **60 秒**，再装回冷启。冷启后仍需复核守卫卸载情况和原厂 `bootin.elf` 完整性。
+- **P0-01 仍未关闭。** 纯原厂 2.01 的实体机验证尚未完成。若在 Linux 或守卫启动前断电，可能无法自动恢复。离线通过不能证明实体机可无损回滚。

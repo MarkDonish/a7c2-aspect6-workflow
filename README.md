@@ -17,12 +17,12 @@
 | **开发机 `2.01`** (`dev_custom_looks_201`) | 含既有 6 组自定义创意外观的开发机基线 | **离线 73/73 + Sony 真核 QEMU 通过** | 100% 向后兼容，逐字节保留全部 6 组既有创意外观 |
 | **其他第三方 `2.01`** (`custom_201`) | 已刷第三方功能（滤镜/快门音等）的 `2.01` 机身 | **只读冲突预检 + 离线合并通过**（尚未跨机实测） | 需同时提供官方 `2.01` 对照；任一 Hook/代码洞/槽位重叠即退出码 `2` 阻断，无冲突时双方向逐字节保留原改动 |
 | **M3/v2 防变砖底座与 Gate 2/3** (`guard/` · `aspect6/applier/`) | 零依赖 AArch64 v2 守卫 `aspect_tx_shim.elf` + v2 双向 C 载荷 (`m3_guard_worker.so` / `aspect6_apply_worker.so`) | **Sony `4.9.337-scel+` 真核 QEMU 纯原厂 10 步全生命周期通过** | `aspect_tx_shim.elf` `25,584 B`（0 SIMD）；Gate 2/3 C 载荷强校验 32 B 代次与包体指纹、用户态零 Pre-Linux 写盘，最坏逻辑写 `< 1 MiB` |
-| **macOS & Windows 跨平台入口** (`aspect6/tools/a7c2_workflow.py` · `launchers/`) | 统一 CLI + macOS (`.command`/`.sh`) 与 Windows (`.bat`/`.ps1`) 启动套件 + 跨平台 USB/MSC 传输层 | **macOS 实测 + Windows 模拟与静态校验通过**（原生 Windows 联机尚未实机测） | Gate 1 `--full-73` 已摆脱 `nflasha15` 强依赖并自动跑预检；Windows 优先走系统 `USBSTOR` 访问 `054C:0E8A`，仅 `054C:0336` 需 Zadig |
+| **macOS & Windows 通用桌面工作流** (`aspect6/tools/a7c2_gui.py` · `universal_injector.py` · `a7c2_workflow.py` · `launchers/`) | 5 标签页桌面 GUI（Tkinter）+ 断点续跑 `inject`/`rollback` 状态机 + `prepare-workers` 本地编译 + 只读 `usb-check` + 脱敏诊断导出 + macOS/Windows 启动套件 | **14 套离线与模拟测试全通过（`342` 项 + 无 PIN `118` 项）+ 三轮独立只读审计 `0 BLOCKER`**（原生 Windows 与纯原厂实体机尚未实测） | 自动发现 `.vendor/Sony-PMCA-RE`、缺失工作库本地 `ziglang` 自动编译；所有静态写锁永久 `False`，实机 v2 需显式双确认；Windows 遇 `054C:096F` 需拔电池冷启 `>= 60 s` |
 | **电脑端工作台** (`workbench/`) | 浏览器 JPEG 构图预览/裁切、官方 630×420 自定义网格线、普通文件双份备份 | **JS + Python 合成单测全通过** | 纯本机运行，不连接相机，适合无风险体验构图与验收实拍原片 |
 
 > [!CAUTION]
 > **切勿盲刷，先看边界：**
-> 1. **零原厂文件、零自动写盘**：仓库内 `M3_LIVE_DEVICE_ENABLED = False`、`ASPECT6_LIVE_DEVICE_ENABLED = False`、`"live_device_enabled": false` 全部默认关闭，禁止未授权枚举或写入实体相机。
+> 1. **零原厂文件、静态写锁永久关闭**：仓库内 `CAMERA_WRITE_ENABLED = False`、`M3_LIVE_DEVICE_ENABLED = False`、`ASPECT6_LIVE_DEVICE_ENABLED = False`、`"live_device_enabled": false` 全部默认关闭，禁止未授权枚举或写入实体相机；v1 `apply`/`stage-apply` 永久阻断，v2 实机命令须同时显式传入 `--live`、`--confirm-battery-over-50`、`--confirm-firmware 2.01`、`--i-understand-hardware-risks`、`A7C2_UNLOCK_UNIVERSAL_LIVE=1`、非零 64 位 `A7C2_PINNED_SERIAL_SHA256` 与 `--universal-dir`。
 > 2. **未关闭的物理硬件边界**：Linux 启动前阶段（覆盖 `cpapp-b.bin` / `av-cam.bin` 途中）发生物理掉电撕裂的恢复能力（P0-01）、真实 eMMC/VFAT/ext2 物理擦写放大倍率，以及纯原厂 `2.01` 实体机身物理刷写实拍，目前均缺少硬件夹具或跨机实证，风险由使用者自行承担。本项目与 Sony Corporation 无任何隶属关系。
 
 ---
@@ -44,36 +44,41 @@
 
 ## 二、 通用跨平台工作流（macOS & Windows 开箱入口）
 
-仓库提供统一的跨平台入口 **`aspect6/tools/a7c2_workflow.py`** 以及 **macOS** / **Windows** 专用启动套件：
+仓库提供 **5 标签页桌面图形界面（`aspect6/tools/a7c2_gui.py`）**、**可断点续跑的通用注入/回滚状态机（`aspect6/tools/universal_injector.py`）**、统一跨平台入口 **`aspect6/tools/a7c2_workflow.py`** 以及 **macOS** / **Windows** 专用启动套件：
 
-- **macOS 用户**：安装依赖 `./launchers/macos/install-deps-macos.sh`，双击 [a7c2-workflow.command](launchers/macos/a7c2-workflow.command) 或运行 `./launchers/macos/a7c2-workflow.sh`（详见 [macOS 使用指南](launchers/macos/README-macOS.md)）。
-- **Windows 10/11 用户**：在 PowerShell 运行 `.\launchers\windows\install-deps-windows.ps1`，双击 [a7c2-workflow.bat](launchers/windows/a7c2-workflow.bat) 或运行 `.\launchers\windows\a7c2-workflow.ps1`（详见 [Windows 使用指南](launchers/windows/README-Windows.md)）。
+- **macOS 用户**：安装依赖 `./launchers/macos/install-deps-macos.sh`（可加 `--with-pmca` 自动拉取可选 `.vendor/Sony-PMCA-RE`），双击 [a7c2-workflow.command](launchers/macos/a7c2-workflow.command) 或运行 `./launchers/macos/a7c2-workflow.sh`（选 `1` 启动桌面 GUI，详见 [macOS 使用指南](launchers/macos/README-macOS.md)）。
+- **Windows 10/11 用户**：在 PowerShell 运行 `.\launchers\windows\install-deps-windows.ps1`（可加 `-WithPmca`），双击 [a7c2-workflow.bat](launchers/windows/a7c2-workflow.bat) 或运行 `.\launchers\windows\a7c2-workflow.ps1`（选 `1` 启动桌面 GUI；若退出服务模式后停留在 USB `054C:096F`，按 **拔 USB → 关机 → 拔电池至少 60 秒 → 装回冷启** 恢复 `054C:0E8A`，详见 [Windows 使用指南](launchers/windows/README-Windows.md)）。
 
-从本人相机以只读方式采集完整 73 份基线文件（存放于 `.gitignore` 忽略的私有目录，如 `backups/<my_camera>/original`）后，按以下步骤完成全链路离线构建与 v2 守卫/写入器预检：
+从本人相机以只读方式采集完整 73 份基线文件（存放于 `.gitignore` 忽略的私有目录，如 `backups/<my_camera>/original`）后，可直接使用 GUI 或以下命令完成工作库编译、只读 USB 稳定性检测、多重启断点续跑演练与脱敏诊断导出：
 
 ```bash
-# 0) 跨平台离线环境体检（零 USB 枚举，自动输出 macOS / Windows 驱动提示）
+# 0) 跨平台离线环境体检与桌面 GUI（零 USB 枚举；自动发现 .vendor/Sony-PMCA-RE）
 python3 aspect6/tools/a7c2_workflow.py doctor
+python3 aspect6/tools/a7c2_workflow.py gui
 
-# 1) Gate 1 全 73 文件只读备份预检（默认 --dry-run；已摆脱 nflasha15 强依赖，备份完成自动跑冲突预检）
+# 1) 校验或在新克隆上使用本地 ziglang 自动编译 3 份 AArch64 C 工作库（--force 强制重建）
+python3 aspect6/tools/a7c2_workflow.py prepare-workers
+
+# 2) 多轮只读 USB SHA-256 稳定性检测（默认离线计划，联机只读需显式加 --live）
+python3 aspect6/tools/a7c2_workflow.py usb-check --rounds 3 --max-read-seconds 20
+
+# 3) 端到端通用注入向导 / 断点续跑（默认离线演练；仅校验与构建，不连相机）
+python3 aspect6/tools/a7c2_workflow.py inject --session-dir out/session_01 --baseline-dir <owner_backup_dir> --profile auto
+
+# 4) 查看断点状态、离线回滚预演与导出脱敏诊断 ZIP
+python3 aspect6/tools/a7c2_workflow.py status --session-dir out/session_01
+python3 aspect6/tools/a7c2_workflow.py rollback --session-dir out/session_01 --baseline-dir <owner_backup_dir>
+python3 aspect6/tools/a7c2_workflow.py export-diagnostics --session-dir out/session_01 --out-zip out/diagnostics.zip
+```
+
+> **受控实机 v2 双确认契约**：GUI 的「注入」与「回滚」页均提供 3 项默认不勾选的确认框（固件 `2.01`、电量 `>50%`、理解硬件风险）及默认选中「否」的二次警告弹窗；CLI 调用实机 v2 `inject`/`rollback` 时同样需要同时设置 `A7C2_UNLOCK_UNIVERSAL_LIVE=1`、非零 64 位 `A7C2_PINNED_SERIAL_SHA256` 并显式传入 `--live --confirm-battery-over-50 --confirm-firmware 2.01 --i-understand-hardware-risks`。完整流程在冷启中断点安全暂停（支持 `universal_build` / `gate2_install_pending` 崩溃恢复），重新运行同一命令即可续跑。
+
+如需单独调用各底层阶段：
+
+```bash
 python3 aspect6/tools/a7c2_workflow.py backup --dry-run --full-73
-
-# 2) 只读冲突与基线预检（不改动任何输入；检测到 Hook/代码洞/资源槽位冲突时返回退出码 2）
-python3 aspect6/tools/a7c2_workflow.py preflight \
-  --baseline-dir <owner_backup_dir> \
-  --official-dir <official_201_dir> \
-  --json-out out/preflight_report.json \
-  --md-out out/preflight_report.md
-
-# 3) 一键离线构建与双向核验（自动分流 stock_201 / dev_custom_looks_201 / custom_201）
-#    纯原厂 2.01 可省略 --official-dir；含第三方改动的 custom_201 必须传入 --official-dir
-python3 aspect6/tools/a7c2_workflow.py build \
-  --baseline-dir <owner_backup_dir> \
-  --out-dir out/universal_build \
-  --profile auto \
-  [--official-dir <official_201_dir>]
-
-# 4) Gate 2 (v2 守卫) 与 Gate 3 (v2 写入器) 离线预检（默认全写锁 False，零 USB 连接）
+python3 aspect6/tools/a7c2_workflow.py preflight --baseline-dir <owner_backup_dir> --official-dir <official_201_dir> --json-out out/preflight_report.json --md-out out/preflight_report.md
+python3 aspect6/tools/a7c2_workflow.py build --baseline-dir <owner_backup_dir> --out-dir out/universal_build --profile auto [--official-dir <official_201_dir>]
 python3 aspect6/tools/a7c2_workflow.py guard --dry-run --universal-dir out/universal_build
 python3 aspect6/tools/a7c2_workflow.py apply --dry-run --universal-dir out/universal_build --baseline-dir <owner_backup_dir>
 ```
@@ -119,7 +124,7 @@ python3 guard/tools/build_aspect_tx_shim.py
 │   └── ADAPTATION.md             # 跨机身 Profile 适配现状与多机验证路线
 ├── aspect6/                      # 五层固件源码、通用预检与总装套件
 │   ├── config/                   # aspect6_spec.json 规格真源 + offline_paths.py 护栏
-│   ├── tools/                    # 统一入口：a7c2_workflow.py + preflight_baseline.py + build_universal.py
+│   ├── tools/                    # 桌面 GUI (a7c2_gui.py) + 断点状态机 (universal_injector.py) + CLI (a7c2_workflow.py) + 预检/构建器
 │   ├── ap/                       # appFw.so：45 个 AArch64 Hook（菜单/状态/遮罩/自动回看/相册）
 │   ├── cp/                       # cpapp-b.bin：14 个 Thumb-2 Hook + ARM MMU 包装（16×8 裁切/JPEG/HEIF/缩略图）
 │   ├── avcam/                    # av-cam.bin：缩略图比例与传感器帧尺寸重同步
@@ -159,7 +164,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
   guard/tests/test_ard_tool.py \
   guard/tests/test_arm64_sandbox_paths.py \
   aspect6/applier/tests/test_transaction_admission.py \
-  scripts/test_firmware_inputs.py
+  scripts/test_firmware_inputs.py \
+  aspect6/tools/test_a7c2_gui_and_launchers.py
 ```
 
 > 若在个人隔离环境中对接 Gate 1 核验后的本人机身，需通过环境变量 `A7C2_PINNED_SERIAL_SHA256` 传入本机序列号的 SHA-256 摘要（仓库默认置零，不绑定任何个人相机身份）。

@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import struct
 import sys
@@ -207,12 +208,26 @@ def apply_ard1(ard_path: Path, root_dir: Path) -> list[dict[str, Any]]:
     return at.apply_ard_host(ard_path, root_dir)
 
 
-def ensure_live_device_enabled() -> None:
-    """Reject any live device invocation while M3_LIVE_DEVICE_ENABLED is locked False."""
-    if M3_LIVE_DEVICE_ENABLED is not True:
-        raise RuntimeError(
-            "M3_LIVE_DEVICE_ENABLED is False (locked offline); review M3 QEMU & live-baseline tests first"
-        )
+def ensure_live_device_enabled(
+    *,
+    allow_universal_live_opt_in: bool = False,
+    serial_pin: str | None = None,
+) -> None:
+    """Reject any live device invocation unless explicitly unlocked via v2 double opt-in."""
+    if M3_LIVE_DEVICE_ENABLED is True:
+        return
+    if (
+        allow_universal_live_opt_in is True
+        and os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") == "1"
+        and isinstance(serial_pin, str)
+        and re.fullmatch(r"[0-9a-f]{64}", serial_pin) is not None
+        and serial_pin != "0" * 64
+        and os.environ.get("A7C2_PINNED_SERIAL_SHA256", "").lower() == serial_pin
+    ):
+        return
+    raise RuntimeError(
+        "M3_LIVE_DEVICE_ENABLED is False (locked offline); review M3 QEMU & live-baseline tests first"
+    )
 
 
 def verify_gate1_full_baseline(
@@ -813,7 +828,10 @@ def run_m3_session_op(
     v2 = tx_generation is not None
     budget = MAX_M3_V2_STAGE_BUDGET_BYTES if v2 else MAX_M3_STAGE_BUDGET_BYTES
     if v2:
-        if getattr(session, "_live_usb", False):
+        if getattr(session, "_live_usb", False) and not (
+            getattr(session, "_universal_live_unlocked", False) is True
+            and os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") == "1"
+        ):
             raise RuntimeError("Universal Gate 2 is offline only")
         if op == M3_OP_ARM_HARMLESS_DRILL:
             raise ValueError("v2 aspect_tx_shim does not use v1 64B drill")

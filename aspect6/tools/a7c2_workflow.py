@@ -25,6 +25,10 @@ BUILD_PACKAGES = ("PIL", "unicorn", "capstone", "elftools", "pytest", "ziglang")
 
 def _run(script: Path, args: list[str]) -> int:
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if script.name == "a7c2_gui.py":
+        env.pop("A7C2_UNLOCK_UNIVERSAL_LIVE", None)
+        env.pop("A7C2_PINNED_SERIAL_SHA256", None)
+        env["PYTHONUTF8"] = "1"
     # The shared build spec defaults to the macOS location of Arial Bold.
     if sys.platform == "win32" and script.name == "build_universal.py" and env.get("WINDIR"):
         font = Path(env["WINDIR"]) / "Fonts" / "arialbd.ttf"
@@ -87,6 +91,63 @@ def _workbench(args: argparse.Namespace) -> int:
     return 0
 
 
+def _session_commands(commands) -> None:
+    def add(name, help_text):
+        return commands.add_parser(name, help=help_text, description=help_text, allow_abbrev=False)
+
+    workers = add("prepare-workers", "校验或本地编译三个 AArch64 C 工作库")
+    workers.add_argument("--force", action="store_true", help="强制重新编译三个本地 C 工作库")
+    usb = add("usb-check", "只读 USB 稳定性检测（默认离线计划，--live 联机只读）")
+    usb.add_argument("--rounds", type=int, default=3)
+    usb.add_argument("--max-read-seconds", type=float, default=20.0)
+    usb.add_argument("--live", action="store_true", help="联机执行多轮只读 SHA-256 稳定性校验")
+    inject = add("inject", "端到端通用注入向导（默认离线演练；--live 支持断点续跑）")
+    rollback = add("rollback", "端到端无损回滚与守卫卸载（默认离线演练；--live 断点续跑）")
+    status = add("status", "读取会话断点，不连接相机")
+    export = add("export-diagnostics", "导出脱敏的 JSON 和 Markdown 报告")
+    for command in (inject, rollback, status, export):
+        command.add_argument("--session-dir", type=Path, required=True)
+    for command in (inject, rollback):
+        command.add_argument("--baseline-dir", type=Path)
+        command.add_argument("--live", action="store_true", help="联机执行（须同时通过全部知情确认与非零序列号绑定）")
+        command.add_argument("--confirm-battery-over-50", action="store_true")
+        command.add_argument("--confirm-firmware")
+        command.add_argument("--i-understand-hardware-risks", dest="confirm_hardware_risks", action="store_true")
+    inject.add_argument("--second-backup-dir", type=Path, help="离线演练不写入第二备份")
+    inject.add_argument("--official-dir", type=Path)
+    inject.add_argument("--profile", choices=("auto", "stock_201", "dev_custom_looks_201", "custom_201"),
+                        default="auto")
+    inject.add_argument("--skip-shim", action="store_true", help="仅构建和双向校验，跳过依赖 shim 的检查")
+    export.add_argument("--out-zip", type=Path, required=True)
+    add("gui", "打开图形界面")
+
+
+def _session_command(args: argparse.Namespace) -> int:
+    sys.path.insert(0, str(ROOT))
+    try:
+        from aspect6.tools import universal_injector as workflow
+
+        handlers = {
+            "prepare-workers": workflow.prepare_workers,
+            "usb-check": workflow.run_usb_check,
+            "inject": workflow.run_inject,
+            "rollback": workflow.run_rollback,
+            "status": workflow.get_workflow_status,
+            "export-diagnostics": workflow.export_diagnostics,
+        }
+        report = handlers[args.command](**{k: v for k, v in vars(args).items() if k != "command"})
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return report["exit_code"]
+    except subprocess.CalledProcessError as exc:
+        print(f"{exc.cmd} 失败，退出码 {exc.returncode}。", file=sys.stderr)
+        return exc.returncode
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        print(f"{args.command} 失败，{exc}", file=sys.stderr)
+        return 1
+    finally:
+        sys.path.pop(0)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     # Leave the complete child argument vector (including --help) to its own parser.
@@ -115,11 +176,19 @@ def main(argv: list[str] | None = None) -> int:
     options.add_argument("--backup-gui", action="store_true", help="启动文件备份助手")
     options.add_argument("--print-path", action="store_true", help="仅打印本地网页路径（默认）")
     options.add_argument("--open", action="store_true", help="打印路径并用默认浏览器打开本地网页")
+    _session_commands(commands)
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return _doctor(args)
-    return _workbench(args)
+    if args.command == "workbench":
+        return _workbench(args)
+    if args.command == "gui":
+        return _run(ROOT / "aspect6/tools/a7c2_gui.py", [])
+    return _session_command(args)
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", newline="\n")
     raise SystemExit(main())

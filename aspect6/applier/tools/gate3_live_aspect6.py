@@ -531,9 +531,15 @@ def run_gate3_op(session: Gate3Aspect6Session, op_name: str, output_dir: Path, *
                  poll_interval: float = 0.5, wbi_drop: bool = True,
                  allow_already_applied: bool = False, cleanup_temps: bool = False) -> dict[str, Any]:
     """Run one operation; retain readbacks and raw results before any assertions."""
-    if op_name in ("apply", "stage-apply") and getattr(session, "_live_usb", False):
+    v2_req = universal_dir is not None and guard_abi != "v1"
+    unlocked = bool(
+        v2_req
+        and getattr(session, "_universal_live_unlocked", False) is True
+        and os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") == "1"
+    )
+    if op_name in ("apply", "stage-apply") and getattr(session, "_live_usb", False) and not unlocked:
         raise RuntimeError("Offline review candidate: pre-Linux recovery has not been verified")
-    if (universal_dir is not None or guard_abi == "v2") and getattr(session, "_live_usb", False):
+    if (universal_dir is not None or guard_abi == "v2") and getattr(session, "_live_usb", False) and not unlocked:
         raise RuntimeError("Universal Gate 3 is offline only")
     if op_name == "status" and cleanup_temps:
         raise ValueError("status is read-only; cleanup is a separate operation")
@@ -576,7 +582,7 @@ def run_gate3_op(session: Gate3Aspect6Session, op_name: str, output_dir: Path, *
                               "total_session_write_bytes": info["total_session_write_bytes"],
                               "assertion_error": None, "error": None, "op_name": op_name,
                               "created_at_utc": datetime.now(timezone.utc).isoformat(),
-                              "identity": getattr(session, "identity", None), "effective_flags": flags,
+                              "identity": g2._report_identity(session), "effective_flags": flags,
                               "staged_bytes_total": 0, "staged_files": {}, "cleanup_status": {}, "result": None,
                               "readback": {"op_name": op_name, "aborted_precheck": False, "before": before, "after": before},
                               "next_physical_step": "先检查已保存的状态和错误证据，确认后再决定后续操作。"}
@@ -686,7 +692,13 @@ def run_gate3_op(session: Gate3Aspect6Session, op_name: str, output_dir: Path, *
         raise
     report["ok"] = True
     if v2:
-        report["next_physical_step"] = "仅限离线模拟，未写入目标文件，未验证实机启动或恢复。"
+        step = {
+            "precheck": "请核对全部 73 个目标的预检结果及正向包、回退包的事务代次。",
+            "stage-apply": "正向事务已排队，尚未应用。冷启动后请复查 committed 状态及全部 73 个目标的摘要。",
+            "stage-rollback": "回退事务已排队。冷启动后请复查 rolled_back 状态，逐一核对全部 73 个目标与本机基线。",
+            "status": "请检查事务状态及全部 73 个目标的独立读回结果，单凭状态无法确认文件内容。",
+        }["stage-apply" if op_name == "apply" else op_name]
+        report["next_physical_step"] = g2._v2_next_step("请核对 aspect_tx_shim.elf 的摘要。" + step)
     elif op_name in ("apply", "stage-apply"):
         report["next_physical_step"] = ("拔下 USB，关闭相机，取出电池并静置至少 60 秒"
                                         "（让主板电容彻底放电以冷重载协处理器 CP 与 AVCAM，"
@@ -708,12 +720,13 @@ def run_gate3_op(session: Gate3Aspect6Session, op_name: str, output_dir: Path, *
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="A7C II Aspect6 Gate 3")
+    ap = argparse.ArgumentParser(description="A7C II Aspect6 Gate 3", allow_abbrev=False)
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--live", action="store_true")
     ap.add_argument("--op", choices=VALID_OPS)
     ap.add_argument("--confirm-gate2-passed", action="store_true")
+    ap.add_argument("--i-understand-hardware-risks", action="store_true")
     ap.add_argument("--confirm-battery-over-50", action="store_true")
     ap.add_argument("--confirm-firmware")
     ap.add_argument("--output-dir", type=Path)
@@ -739,22 +752,25 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.live and args.op in ("apply", "stage-apply"):
+    universal = args.universal_dir is not None or args.guard_abi == "v2"
+    pin = g2._universal_live_pin(args) if args.live and universal else None
+    applying = args.live and args.op in ("apply", "stage-apply")
+    if applying and (pin is None or args.universal_dir is None or args.guard_abi == "v1"):
         raise RuntimeError("Offline review candidate: pre-Linux recovery has not been verified")
-    if args.live and (args.universal_dir is not None or args.guard_abi == "v2"):
+    if args.live and universal and (pin is None or args.cleanup_only):
         raise RuntimeError("Universal Gate 3 is offline only")
     if args.op == "status" and args.cleanup_temps:
         raise ValueError("status is read-only; cleanup is a separate operation")
     if args.cleanup_only and not args.live:
         raise ValueError("--cleanup-only requires --live and all live confirmations")
     _positive_finite(args.poll_interval, "poll_interval")
-    kwargs = {"op": args.op, "output_dir": args.output_dir, "poll_timeout": args.poll_timeout,
-              "universal_dir": args.universal_dir, "baseline_dir": args.baseline_dir,
-              "profile": args.profile, "guard_abi": args.guard_abi,
+    kwargs = {"poll_timeout": args.poll_timeout, "universal_dir": args.universal_dir,
+              "baseline_dir": args.baseline_dir, "profile": args.profile, "guard_abi": args.guard_abi,
               "worker_so_path": args.worker_so, "manifest_path": args.manifest,
               "bootin_shim_path": args.bootin_shim, "afd_path": args.afd, "ard_path": args.ard,
               "forward_ard_path": args.forward_ard}
-    info = validate_gate3_guardrails(**kwargs, confirm_gate2_passed=args.confirm_gate2_passed,
+    info = validate_gate3_guardrails(**kwargs, op=args.op, output_dir=args.output_dir,
+                                     confirm_gate2_passed=args.confirm_gate2_passed,
                                      confirm_battery_over_50=args.confirm_battery_over_50,
                                      confirm_firmware=args.confirm_firmware, require_live_confirmations=args.live)
     if not args.live:
@@ -768,7 +784,12 @@ def main(argv: list[str] | None = None) -> int:
               f"total_session_write_bytes={info['total_session_write_bytes']}")
         print(f"worker={info['worker']['sha256']}; afd={info['afd_sha256']}; ard={info['ard_sha256']}")
         return 0
-    with Gate3Aspect6Session() as session:
+    with Gate3Aspect6Session(
+        expected_serial_sha256=pin,
+        universal_live_opt_in=bool(
+            pin is not None and args.universal_dir is not None and args.guard_abi != "v1"
+        ),
+    ) as session:
         if args.cleanup_only:
             for path in ("/etc/ld.so.preload", "/tmp/jbusy"):
                 if session.read_path(path, missing=True) is not None:
@@ -779,11 +800,7 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(out / "a6_cleanup.json", status)
             print(json.dumps(status, ensure_ascii=False))
         else:
-            run_gate3_op(session, args.op, info["output_dir"], worker_so_path=args.worker_so,
-                         manifest_path=args.manifest, bootin_shim_path=args.bootin_shim,
-                         afd_path=args.afd, ard_path=args.ard, poll_timeout=args.poll_timeout,
-                         forward_ard_path=args.forward_ard,
-                         baseline_dir=args.baseline_dir, profile=args.profile, guard_abi=args.guard_abi,
+            run_gate3_op(session, args.op, info["output_dir"], **kwargs,
                          poll_interval=args.poll_interval, wbi_drop=not args.no_wbi_drop,
                          allow_already_applied=args.allow_already_applied,
                          cleanup_temps=args.cleanup_temps)

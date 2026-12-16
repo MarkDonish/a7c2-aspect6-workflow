@@ -1,4 +1,4 @@
-﻿param([switch]$UpgradePip)
+﻿param([switch]$UpgradePip, [switch]$WithPmca)
 
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -41,9 +41,41 @@ if ($LASTEXITCODE -ne 0) { throw '依赖安装失败。离线安装时请检查�
 if ($LASTEXITCODE -ne 0) {
     throw 'libusb-package 内未找到 libusb-1.0.dll。请检查该包是否与当前 Windows 和 Python 架构匹配。'
 }
-Write-Host '依赖和 libusb-1.0.dll 已就绪。可双击 a7c2-workflow.bat，选择 1 进行体检。'
-Write-Host '离线构建无需连接相机、设置以下变量或安装驱动。'
-Write-Host 'A7C2_PMCA_PATH 指向含 pmca 子目录的 Sony-PMCA-RE 根目录。'
-Write-Host 'A7C2_PINNED_SERIAL_SHA256 仅在本机环境中设置为经核验的机身序列号 SHA-256，勿写入项目。'
+
+$Vendor = Join-Path $RepoRoot '.vendor'
+$Pmca = Join-Path $RepoRoot '.vendor\Sony-PMCA-RE'
+$Package = Join-Path $Pmca 'pmca'
+if (-not (Test-Path -LiteralPath $Package -PathType Container)) {
+    if (-not $WithPmca) {
+        Write-Host '未找到可选组件 .vendor\Sony-PMCA-RE\pmca。需要时可加 -WithPmca。'
+    } elseif ((Test-Path -LiteralPath $Pmca) -or
+              ((Test-Path -LiteralPath $Vendor) -and
+               ((Get-Item -LiteralPath $Vendor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw '目标已存在或为重解析点，已停止以保护原目录。'
+    } elseif (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue) {
+        [void][IO.Directory]::CreateDirectory($Vendor)
+        & git.exe clone https://github.com/ma1co/Sony-PMCA-RE.git $Pmca
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Package -PathType Container)) {
+            throw '下载 Sony-PMCA-RE 失败或缺少 pmca 目录。'
+        }
+    } else {
+        Write-Warning '未找到 git。安装 Git 后可在项目根目录手动运行'
+        Write-Host 'git clone https://github.com/ma1co/Sony-PMCA-RE.git .vendor\Sony-PMCA-RE'
+    }
+}
+if (-not $env:A7C2_PMCA_PATH -and (Test-Path -LiteralPath $Package -PathType Container)) {
+    $env:A7C2_PMCA_PATH = $Pmca
+}
+
+Write-Host '依赖和 libusb-1.0.dll 已就绪。现在校验并在需要时自动编译 3 份本地工作库。'
+$Workflow = Join-Path $RepoRoot 'aspect6\tools\a7c2_workflow.py'
+& $Python -B (Join-Path $RepoRoot 'aspect6\tools\a7c2_gui.py') --verify-workers > $null 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '本地工作库缺失或需更新，正在使用 ziglang 自动本地编译…'
+}
+& $Python -B $Workflow prepare-workers
+if ($LASTEXITCODE -ne 0) { throw '工作库校验或本地编译失败，请检查上面的提示。' }
+Write-Host '可双击 a7c2-workflow.bat，选择 1 打开桌面窗口。离线体检无需连接相机或安装驱动。'
 Write-Host '普通 MSC 054C:0E8A 保留系统 USBSTOR。'
-Write-Host '仅服务模式 054C:0336（VID 054C / PID 0336）可通过 Zadig 绑定 WinUSB 或 libusbK。'
+Write-Host '仅服务模式 054C:0336 可通过 Zadig 绑定 WinUSB 或 libusbK。'
+Write-Host '054C:096F 需要冷启。确认可以断电后，拔 USB → 关机 → 拔电池至少 60 秒 → 装回冷启。'

@@ -23,9 +23,11 @@
    - 执行任何机身研究前，先通过 `guard/gate1/` 只读采集双份全量基线备份并交叉核验零差异（见 [docs/WORKFLOW_INDEPENDENT.md](docs/WORKFLOW_INDEPENDENT.md) 第 4 节）。
    - 任何涉及文件修改、重挂只读 (`MS_REMOUNT | MS_RDONLY`) 与 `WBI` 快照丢弃（`/sys/power/image_drop='1'`, `/sys/power/image_mode='0'`）的操作，必须实际**读回目标文件内容并比对 SHA-256**，绝不因 `write()` / `close()` 返回 `0` 就认定成功。
 
-5. **强制保留静默安全写锁**
-   - 仓库内所有宿主机工具与构建器的实机写入开关默认硬编码关闭（`M3_LIVE_DEVICE_ENABLED = False`、`ASPECT6_LIVE_DEVICE_ENABLED = False`、`live_device_enabled = false`）。
-   - 不得默认解锁；个人测试须先在离线 Unicorn 与 Sony `4.9.337-scel+` 内核 QEMU 中验证，并通过环境变量 `A7C2_PINNED_SERIAL_SHA256` 显式绑定本人 Gate 1 核验机身身份。
+5. **强制保留静默安全写锁与受控双确认机制**
+   - 仓库内所有宿主机工具、GUI、状态机与构建器的静态实机写入开关硬编码保持关闭（`CAMERA_WRITE_ENABLED = False`、`M3_LIVE_DEVICE_ENABLED = False`、`ASPECT6_LIVE_DEVICE_ENABLED = False`、`live_device_enabled = false`）。
+   - v1 `apply`/`stage-apply` 在实机 USB 会话上**永久硬阻断**；v2 通用实机工作流（`inject`/`rollback` 与底层 Gate 2/3）必须同时满足全部 3 项确认（固件 `2.01`、电量 `>50%`、知悉硬件风险）、`--i-understand-hardware-risks`、环境变量 `A7C2_UNLOCK_UNIVERSAL_LIVE=1`、非零 64 位 `A7C2_PINNED_SERIAL_SHA256` 与 `--universal-dir`。
+   - `universal_injector.py` 在执行 Gate 1 只读备份前先完成输出/重叠/符号链接校验与 3 份 C 工作库完整性核验，并在非实机与 Gate 1 子进程中剥离实机解锁与序列号环境变量；`export-diagnostics` 仅导出白名单报告并脱敏家目录、摘要与原始序列号字段。
+   - **Windows `054C:096F` 恢复说明**：Windows 退出服务模式后若相机停留在 USB `054C:096F` 而未回到普通 `054C:0E8A`，`usb-check` 会返回 `PASS_NEEDS_COLD_REBOOT`；按 **拔 USB → 关机 → 拔电池至少 60 秒 → 装回冷启** 即可恢复普通 MSC。
 
 ---
 
@@ -58,4 +60,4 @@
 
 - **P0-01（Linux 启动前掉电撕裂）**：当 `/cp/cpapp-b.bin` 或 `/system/av-cam.bin` 在覆盖过程本身发生物理掉电撕裂导致连 Linux 都无法引导时，软件层早启守卫无法介入。
 - **真实 Flash 写放大**：`< 1 MiB` 预算已在逻辑写入账本（`guard/tools/aspect_transaction.py`）与虚拟盘严格核算（`stock_201` 与 `dev_custom_looks_201` 均为 `496,366 B` 逻辑上界），但 VFAT/ext2 目录项与闪存控制器实际物理擦写放大未在真机 eMMC 上测得实证。
-- **纯原厂 `2.01`、第三方 `custom_201` 与 Windows 原生联机实机缺口**：纯原厂 `2.01`（`stock_201`）与第三方非重叠合并（`custom_201`）已完成离线全链路构建、73/73 主机双向 SHA-256 核验与 Sony `4.9.337-scel+` 真核 QEMU 全 10 步生命周期验证（安装 v2 守卫 → 排队 → 早启写入 → 健康提交 → 回滚复原 → 卸载守卫），Windows 跨平台传输与脚本已通过模拟单测与静态校验；但**尚未在纯原厂实体机身及原生 Windows 宿主机完成物理 USB 刷写与实拍验收**；所有实机写入锁保持默认关闭（`False`），`gate3_live_aspect6.py --live apply/stage-apply` 保持显式硬阻断。
+- **纯原厂 `2.01`、第三方 `custom_201` 与 Windows 原生联机实机缺口**：纯原厂 `2.01`（`stock_201`）与第三方非重叠合并（`custom_201`）已完成离线全链路构建、73/73 主机双向 SHA-256 核验与 Sony `4.9.337-scel+` 真核 QEMU 全 10 步生命周期验证；Phase 6 通用注入状态机、桌面 GUI 与双确认 v2 门禁已完成 14 套离线/模拟回归测试与三轮独立只读审计（`0 BLOCKER`）。但**尚未在纯原厂实体机身及原生 Windows 宿主机完成物理 USB 刷写与实拍验收**；所有静态实机写锁保持 `False`，v1 `apply`/`stage-apply` 保持永久硬阻断。

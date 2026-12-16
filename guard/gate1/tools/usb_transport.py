@@ -29,6 +29,7 @@ import time
 from typing import Any, Callable
 
 CAMERA_WRITE_ENABLED = False
+WORKSPACE = Path(__file__).resolve().parents[3]
 
 MODEL = "ILCE-7CM2"
 SONY_VENDOR_ID = 0x054C
@@ -46,6 +47,10 @@ MSC_PROMPT = "若相机屏幕询问 USB 连接方式，请选择第 2 项「影�
 WINDOWS_SENSER_DRIVER_HINT = (
     "Windows 下若服务模式设备 VID 054C / PID 0336 无法打开，请使用 Zadig 仅为 "
     "054C:0336 安装 WinUSB 或 libusbK 驱动（切勿替换普通 MSC 模式 054C:0E8A 的系统 USBSTOR 驱动）。"
+)
+WINDOWS_POWER_CYCLE_NOTE = (
+    "Windows 提示：服务模式会话结束后相机可能停留在 USB 054C:096F；"
+    "拔线并取出电池断电冷重启后即可恢复普通海量存储（MSC）模式。"
 )
 
 CP_READ_ALLOWLIST = frozenset({0x02A40001, 0x02A4000D})
@@ -86,12 +91,21 @@ def _libusb_lookup(host: str) -> dict[str, Any]:
     return {"available": False, "source": None}
 
 
+def _vendored_pmca_dir() -> Path | None:
+    root = WORKSPACE / ".vendor"
+    for path in (root / "Sony-PMCA-RE", root):
+        if (path / "pmca").is_dir():
+            return path
+    return None
+
+
 def diagnose_host_environment(platform_name: str | None = None) -> dict:
     """Report local dependency discovery only. No imports of drivers or device queries."""
     host = platform_name or sys.platform
     vendor = os.environ.get("A7C2_PMCA_PATH")
-    search = [str(Path(vendor).expanduser())] if vendor else None
-    pmca = PathFinder.find_spec("pmca", search)
+    vendored_dir = _vendored_pmca_dir()
+    directory = Path(vendor).expanduser() if vendor else vendored_dir
+    pmca = PathFinder.find_spec("pmca", [str(directory)] if directory else None)
     pin = os.environ.get("A7C2_PINNED_SERIAL_SHA256", "")
     if not pin:
         pin_status = "unset"
@@ -100,10 +114,11 @@ def diagnose_host_environment(platform_name: str | None = None) -> dict:
     else:
         pin_status = "configured" if re.fullmatch(r"[0-9A-Fa-f]{64}", pin) else "invalid"
     guidance = {
-        "darwin": "macOS 离线预检无需连接相机；联机只读备份需已安装 libusb 与 A7C2_PMCA_PATH。",
+        "darwin": "macOS 离线预检无需连接相机；联机只读备份需要 libusb 与可导入的 pmca。",
         "win32": (
             "Windows 离线预检无需 Zadig；联机只读备份优先使用系统 USBSTOR MSC 通道访问 054C:0E8A，"
             "并在进入服务模式 054C:0336 时需要为 054C:0336 绑定 WinUSB/libusbK（切勿替换 054C:0E8A 驱动）。"
+            + WINDOWS_POWER_CYCLE_NOTE
         ),
         "linux": "Linux 离线预检无需 USB 设备权限；联机需为 054C:0E8A 与 054C:0336 配置 udev 读写权限。",
     }
@@ -116,6 +131,7 @@ def diagnose_host_environment(platform_name: str | None = None) -> dict:
         "pyusb": PathFinder.find_spec("usb") is not None,
         "libusb": _libusb_lookup(host),
         "pmca": {"path_configured": bool(vendor),
+                 "vendored_detected": bool(vendored_dir),
                  "importable": bool(pmca and pmca.submodule_search_locations)},
         "pinned_serial_sha256": pin_status,
         "tools": {name: shutil.which(name) is not None for name in ("zig", "qemu-system-aarch64", "dtc")},
@@ -126,12 +142,15 @@ def diagnose_host_environment(platform_name: str | None = None) -> dict:
 
 def _ensure_vendor_on_path() -> None:
     configured = os.environ.get("A7C2_PMCA_PATH")
-    if configured:
-        vendor = Path(configured).expanduser().resolve(strict=True)
-        if not (vendor / "pmca").is_dir():
-            raise ValueError(f"Expected a directory containing the pmca package: {vendor}")
-        if str(vendor) not in sys.path:
-            sys.path.insert(0, str(vendor))
+    vendor = Path(configured).expanduser() if configured else _vendored_pmca_dir()
+    if vendor is None:
+        return  # Use the installed package.
+    if not (vendor / "pmca").is_dir():
+        raise ValueError("Expected a directory containing the pmca package")
+    entry = str(vendor.resolve())
+    if entry in sys.path:
+        sys.path.remove(entry)
+    sys.path.insert(0, entry)
 
 
 def get_libusb_backend():
@@ -818,6 +837,49 @@ def validate_camera_read_path(camera_path: str) -> str:
     return jiritsu_path
 
 
+def run_usb_stability_check(
+    session, targets=("/usr/bin/bootin.elf", "/cp/cpapp-b.bin"), *,
+    rounds: int = 3, max_read_seconds: float = 20.0,
+) -> dict:
+    """Compare repeated reads to the first round without staging anything."""
+    if CAMERA_WRITE_ENABLED is not False:
+        raise RuntimeError("CAMERA_WRITE_ENABLED must remain False")
+    if type(rounds) is not int or rounds < 2:
+        raise ValueError("rounds must be an integer >= 2")
+    if (isinstance(max_read_seconds, bool) or not isinstance(max_read_seconds, (float, int))
+            or not math.isfinite(max_read_seconds) or max_read_seconds <= 0):
+        raise ValueError("max_read_seconds must be finite and positive")
+    if targets is None or isinstance(targets, (str, bytes)):
+        raise ValueError("targets must be a non-empty collection of camera paths")
+    targets = tuple(targets)
+    if not targets:
+        raise ValueError("targets must not be empty")
+    for target in targets:
+        validate_camera_read_path(target)
+
+    first = {}
+    longest = dict.fromkeys(targets, 0.0)
+    for number in range(1, rounds + 1):
+        for target in targets:
+            start = time.monotonic()
+            data = session.read_path(target, missing=False)
+            elapsed = time.monotonic() - start
+            if elapsed > max_read_seconds:
+                raise TimeoutError(f"USB read exceeded {max_read_seconds}s in round {number}: {target}")
+            if not isinstance(data, (bytes, bytearray)):
+                raise RuntimeError(f"Expected USB read bytes for {target}")
+            if target not in first:
+                first[target] = bytes(data)
+            elif data != first[target]:
+                raise RuntimeError(f"USB read mismatch in round {number}: {target}")
+            longest[target] = max(longest[target], elapsed)
+    return {"ok": True, "read_only": True, "rounds": rounds, "targets": {
+        path: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+               "max_read_seconds": round(longest[path], 6)}
+        for path, data in first.items()
+    }}
+
+
 class Gate1ReadOnlySession:
     """Strictly read-only (plus allowlisted Gate 1 /tmp/jiritsu staging) Sony Senser session."""
 
@@ -841,6 +903,8 @@ class Gate1ReadOnlySession:
         self.channel = _test_channel
         self.camera = _test_camera
         self.identity: dict[str, Any] | None = None
+        self.normal_usb_returned = True
+        self.recovery_notice: str | None = None
         self._live_usb = False
 
     def __enter__(self) -> "Gate1ReadOnlySession":
@@ -988,6 +1052,11 @@ class Gate1ReadOnlySession:
         if stopped:
             _service_exit = time.monotonic()
         if not returned and exc_type is None:
+            if sys.platform == "win32":
+                self.normal_usb_returned = False
+                self.recovery_notice = WINDOWS_POWER_CYCLE_NOTE
+                print(WINDOWS_POWER_CYCLE_NOTE, flush=True)
+                return
             raise RuntimeError("USB 未在期限内恢复普通连接，探针结果已保留")
 
     def call(self, method: Callable[..., Any], *args: Any, deadline: float | None = None) -> Any:

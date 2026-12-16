@@ -7,7 +7,7 @@ Strict Scope & Safety Invariants:
   and aspect6_spec.json live_device_enabled is False before any operation.
 - Reuses Gate 1 macOS USB/Senser/Jiritsu helpers with lazy usb/pmca imports inside
   Gate2M3Session.__enter__() only when test doubles are not provided.
-- Pins camera identity to ILCE-7CM2 with m3_host_manager.PINNED_SERIAL_SHA256.
+- Pins camera identity to ILCE-7CM2 and the active Gate 1 serial digest.
 - Dynamically verifies m3_guard_worker.so against m3_build_manifest.json at runtime
   (bytes <= 32768, sha256, dt_needed == [], undef_syms == [], rela_count == 0).
 - Enforces M3_TEMP_ALLOWLIST and the 40 KiB v1 or 64 KiB offline v2 staging cap.
@@ -96,6 +96,29 @@ GUARD_EVENT_NAMES: dict[int, str] = {
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _active_serial_pin() -> str:
+    return (os.environ.get("A7C2_PINNED_SERIAL_SHA256") or m3hm.PINNED_SERIAL_SHA256).lower()
+
+
+def _valid_serial_pin(pin: str) -> bool:
+    return pin != "0" * 64 and re.fullmatch(r"[0-9a-f]{64}", pin) is not None
+
+
+def _universal_live_pin(args: argparse.Namespace) -> str | None:
+    pin = _active_serial_pin()
+    if (args.i_understand_hardware_risks is True
+            and os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") == "1" and _valid_serial_pin(pin)):
+        return pin
+    return None
+
+
+def _report_identity(session: Any) -> dict | None:
+    identity = getattr(session, "identity", None)
+    if identity is None:
+        return None
+    return {key: identity[key] for key in ("model", "version", "region", "bk4_count") if key in identity}
 
 
 def _check_empty_or_new_dir(path: Path, label: str) -> Path:
@@ -431,6 +454,8 @@ class Gate2M3Session:
         expected_identity: dict[str, Any] | None = None,
         media_released: bool = False,
         *,
+        expected_serial_sha256: str | None = None,
+        universal_live_opt_in: bool = False,
         _test_channel: Any = None,
         _test_camera: Any = None,
     ):
@@ -439,10 +464,26 @@ class Gate2M3Session:
         self._transport = gmt
         if gmt.CAMERA_WRITE_ENABLED is not False:
             raise RuntimeError("CAMERA_WRITE_ENABLED must remain False")
-        pinned = dict(PINNED_EXPECTED_IDENTITY)
+        pin = _active_serial_pin()
+        if expected_serial_sha256 is not None and (
+            not _valid_serial_pin(pin) or expected_serial_sha256 != pin
+        ):
+            raise ValueError("Expected the active nonzero Gate 1 serial digest")
+        if universal_live_opt_in is True:
+            if (
+                expected_serial_sha256 is None
+                or not _valid_serial_pin(expected_serial_sha256)
+                or expected_serial_sha256 != pin
+                or os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") != "1"
+            ):
+                raise RuntimeError("Universal Gate 2 is offline only")
+            self._universal_live_unlocked = True
+        else:
+            self._universal_live_unlocked = False
+        pinned = dict(PINNED_EXPECTED_IDENTITY, serial_sha256=pin)
         if expected_identity is not None:
             if (
-                pinned["serial_sha256"] == "0" * 64
+                not _valid_serial_pin(pin)
                 or expected_identity.get("model") != pinned["model"]
                 or expected_identity.get("serial_sha256") != pinned["serial_sha256"]
             ):
@@ -463,7 +504,14 @@ class Gate2M3Session:
         if self.channel is not None or self.camera is not None:
             return self
 
-        m3hm.ensure_live_device_enabled()
+        m3hm.ensure_live_device_enabled(
+            allow_universal_live_opt_in=self._universal_live_unlocked,
+            serial_pin=(
+                self.expected_identity["serial_sha256"]
+                if self._universal_live_unlocked
+                else None
+            ),
+        )
         gmt = self._transport
         import usb.util
 
@@ -628,7 +676,14 @@ class Gate2M3Session:
         payload = bytes(data)
         if max_stage_budget_bytes not in (m3hm.MAX_M3_STAGE_BUDGET_BYTES, m3hm.MAX_M3_V2_STAGE_BUDGET_BYTES):
             raise ValueError("Invalid M3 staging budget")
-        if self._live_usb and max_stage_budget_bytes != m3hm.MAX_M3_STAGE_BUDGET_BYTES:
+        if (
+            self._live_usb
+            and max_stage_budget_bytes != m3hm.MAX_M3_STAGE_BUDGET_BYTES
+            and not (
+                self._universal_live_unlocked is True
+                and os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") == "1"
+            )
+        ):
             raise RuntimeError("Universal Gate 2 is offline only")
         if self.staged_bytes_total + len(payload) > max_stage_budget_bytes:
             raise RuntimeError(
@@ -871,6 +926,15 @@ def _requires_recovery(decoded: dict[str, Any]) -> bool:
     )
 
 
+def _v2_next_step(instruction: str) -> str:
+    message = "仅限离线模拟，未验证实机启动或恢复。" + instruction
+    if sys.platform == "win32":
+        from gate1_macos_transport import WINDOWS_POWER_CYCLE_NOTE
+
+        message += WINDOWS_POWER_CYCLE_NOTE
+    return message
+
+
 def _build_next_step_guidance(
     op_name: str,
     post_state_info: dict[str, Any],
@@ -1069,7 +1133,10 @@ def run_gate2_op(
     )
 
     generation = verified["tx_generation"]
-    if generation and getattr(session, "_live_usb", False):
+    if generation and getattr(session, "_live_usb", False) and not (
+        getattr(session, "_universal_live_unlocked", False) is True
+        and os.environ.get("A7C2_UNLOCK_UNIVERSAL_LIVE") == "1"
+    ):
         raise RuntimeError("Universal Gate 2 is offline only")
     op_code = OP_NAME_TO_CODE[op_name]
     if flags is not None:
@@ -1207,8 +1274,14 @@ def run_gate2_op(
     )
 
     res = op_out["result"]
-    next_step = ("仅限离线模拟，未执行实机操作。" if generation else
-                 _build_next_step_guidance(op_name, post_state_info, post_drill_info, res))
+    if generation:
+        next_step = _v2_next_step({
+            "install": "请核对 aspect_tx_shim.elf 摘要和 rolled_back 初始状态，再复查冷启动后的状态。",
+            "status": "请核对原厂启动文件或 aspect_tx_shim.elf 的摘要，并检查同一代事务的状态。",
+            "uninstall": "请确认 aspect_tx_shim.elf 已卸载，冷启动后复查原厂 bootin.elf 和事务清理结果。",
+        }[op_name])
+    else:
+        next_step = _build_next_step_guidance(op_name, post_state_info, post_drill_info, res)
     md_text = _render_gate2_markdown(
         op_out["markdown_report"],
         op_name,
@@ -1272,7 +1345,7 @@ def run_gate2_op(
         "tx_generation": generation,
         "effective_flags": effective_flags,
         "firmware_version_confirmed": "2.01",
-        "identity": getattr(session, "identity", None),
+        "identity": _report_identity(session),
         "staged_bytes_total": op_out["staged_bytes_total"],
         "staged_files": op_out["staged_files"],
         "max_stage_budget_bytes": op_out["max_stage_budget_bytes"],
@@ -1430,7 +1503,8 @@ def run_dry_run(
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Sony A7C II (ILCE-7CM2 2.01) Gate 2 Live M3 Boot-Guard & 64 B Drill CLI"
+        description="Sony A7C II (ILCE-7CM2 2.01) Gate 2 Live M3 Boot-Guard & 64 B Drill CLI",
+        allow_abbrev=False,
     )
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument(
@@ -1455,6 +1529,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Gate 2 M3 operation: status | install | arm-drill | uninstall",
     )
     ap.add_argument("--confirm-gate2-m3-only", action="store_true")
+    ap.add_argument("--i-understand-hardware-risks", action="store_true")
     ap.add_argument("--confirm-battery-over-50", action="store_true")
     ap.add_argument("--confirm-firmware", type=str, default=None)
     ap.add_argument("--output-dir", type=Path, default=None)
@@ -1470,9 +1545,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
-    abi = _resolve_guard_abi(args.guard_abi, args.universal_dir)
-    if abi == "v2" and (args.live or args.cleanup_only):
-        raise RuntimeError("Universal Gate 2 is offline only")
+    universal = args.universal_dir is not None or args.guard_abi == "v2"
+    pin = None
+    if universal and (args.live or args.cleanup_only):
+        pin = _universal_live_pin(args)
+        if args.cleanup_only or pin is None or args.op not in ("install", "uninstall", "status"):
+            raise RuntimeError("Universal Gate 2 is offline only")
+    options = {
+        "universal_dir": args.universal_dir,
+        "guard_abi": _resolve_guard_abi(args.guard_abi, args.universal_dir),
+        "worker_so_path": args.worker_so,
+        "manifest_path": args.manifest,
+        "bootin_shim_path": args.bootin_shim,
+        "poll_timeout": args.poll_timeout,
+    }
     if args.live:
         guard = validate_gate2_guardrails(
             op=args.op,
@@ -1480,22 +1566,17 @@ def main(argv: list[str] | None = None) -> int:
             confirm_battery_over_50=args.confirm_battery_over_50,
             confirm_firmware=args.confirm_firmware,
             output_dir=args.output_dir,
-            poll_timeout=args.poll_timeout,
-            worker_so_path=args.worker_so,
-            manifest_path=args.manifest,
-            bootin_shim_path=args.bootin_shim,
             require_live_confirmations=True,
+            **options,
         )
-        with Gate2M3Session() as session:
+        with Gate2M3Session(
+            expected_serial_sha256=pin,
+            universal_live_opt_in=bool(
+                pin is not None and args.universal_dir is not None and args.guard_abi != "v1"
+            ),
+        ) as session:
             report = run_gate2_op(
-                session,
-                args.op,
-                guard["output_dir"],
-                worker_so_path=args.worker_so,
-                manifest_path=args.manifest,
-                bootin_shim_path=args.bootin_shim,
-                poll_timeout=args.poll_timeout,
-                wbi_drop=not args.no_wbi_drop,
+                session, args.op, guard["output_dir"], wbi_drop=not args.no_wbi_drop, **options,
             )
         print(
             f"[OK] Gate 2 {args.op} complete: result_json={guard['output_dir'] / 'm3_result.json'}, "
@@ -1510,15 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[OK] Gate 2 cleanup status: {json.dumps(status)}")
         return 0
 
-    return run_dry_run(
-        op=args.op,
-        universal_dir=args.universal_dir,
-        guard_abi=abi,
-        worker_so_path=args.worker_so,
-        manifest_path=args.manifest,
-        bootin_shim_path=args.bootin_shim,
-        poll_timeout=args.poll_timeout,
-    )
+    return run_dry_run(op=args.op, **options)
 
 
 if __name__ == "__main__":
